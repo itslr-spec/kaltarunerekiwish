@@ -1,0 +1,15 @@
+name = "wishlist"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+
+# Статика (фронтенд) отдаётся из папки public, а Worker обрабатывает только /api/*
+[assets]
+directory = "./public"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "wishlist"
+# Впиши сюда id, который выдаст команда: npx wrangler d1 create wishlist
+database_id = "b0b3c241-66b1-4dc5-a9bc-56755e20194f"
+migrations_dir = "migrations"

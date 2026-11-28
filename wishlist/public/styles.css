@@ -1,0 +1,192 @@
+/* ---------- Цветовые темы ----------
+   Каждая тема — набор переменных. Чтобы добавить новую, достаточно
+   скопировать блок, поменять цвета и добавить тему в списки в app.js и src/index.ts. */
+
+:root,
+[data-theme="dark"] {
+  --bg: #17161f; --surface: #211f2d; --surface-2: #2a2839;
+  --text: #ece9f7; --muted: #9a96b3; --border: #35324a;
+  --accent: #8b7cff; --accent-ink: #12101c; --danger: #ff6b81;
+}
+[data-theme="light"] {
+  --bg: #f5f4fb; --surface: #ffffff; --surface-2: #eceaf7;
+  --text: #1f1d2b; --muted: #6a6682; --border: #dcd9ee;
+  --accent: #5b4be0; --accent-ink: #ffffff; --danger: #c92a4b;
+}
+[data-theme="midnight"] {
+  --bg: #05060a; --surface: #0d0f17; --surface-2: #151826;
+  --text: #e6e9f2; --muted: #8b91a7; --border: #1d2133;
+  --accent: #5aa9ff; --accent-ink: #06101c; --danger: #ff6b81;
+}
+[data-theme="ocean"] {
+  --bg: #0b2530; --surface: #10323f; --surface-2: #163d4c;
+  --text: #e4f4f5; --muted: #8fb5bb; --border: #1f4a5a;
+  --accent: #3fe0c5; --accent-ink: #062722; --danger: #ff7d8a;
+}
+[data-theme="sunset"] {
+  --bg: #2a1218; --surface: #371a22; --surface-2: #45212b;
+  --text: #fbe9e4; --muted: #c9979a; --border: #5a2b36;
+  --accent: #ff6b8b; --accent-ink: #2a0a14; --danger: #ffb347;
+}
+[data-theme="sakura"] {
+  --bg: #fff1f4; --surface: #ffffff; --surface-2: #ffe2ea;
+  --text: #3a1f2a; --muted: #8e6575; --border: #f5cbd7;
+  --accent: #d6336c; --accent-ink: #ffffff; --danger: #b42318;
+}
+[data-theme="forest"] {
+  --bg: #101c14; --surface: #17271c; --surface-2: #1e3325;
+  --text: #e6f1e7; --muted: #93ae98; --border: #2a4431;
+  --accent: #a3e635; --accent-ink: #0d1a05; --danger: #ff7d7d;
+}
+
+/* ---------- База ---------- */
+
+* { box-sizing: border-box; }
+html { color-scheme: dark light; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  min-height: 100vh;
+}
+h1, h2, h3 {
+  font-family: ui-rounded, "SF Pro Rounded", "Segoe UI", system-ui, sans-serif;
+  line-height: 1.2;
+  margin: 0 0 .5em;
+}
+h1 { font-size: 1.9rem; }
+h2 { font-size: 1.3rem; }
+p { margin: 0 0 1em; }
+a { color: var(--accent); }
+.muted { color: var(--muted); }
+.error { color: var(--danger); min-height: 1.4em; margin: .5em 0 0; }
+
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- Каркас ---------- */
+
+.topbar {
+  display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;
+  padding: .75rem 1.25rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.brand {
+  font-family: ui-rounded, "SF Pro Rounded", "Segoe UI", system-ui, sans-serif;
+  font-weight: 700; font-size: 1.25rem; color: var(--text); text-decoration: none;
+  margin-right: auto;
+}
+.topbar nav { display: flex; gap: .25rem; flex-wrap: wrap; align-items: center; }
+.topbar nav a {
+  color: var(--muted); text-decoration: none; padding: .4rem .75rem; border-radius: 999px;
+}
+.topbar nav a:hover { color: var(--text); background: var(--surface-2); }
+.topbar nav a[aria-current="page"] { color: var(--accent-ink); background: var(--accent); }
+
+.page { max-width: 960px; margin: 0 auto; padding: 1.75rem 1.25rem 4rem; }
+.center { min-height: 100vh; display: grid; place-items: center; padding: 1.25rem; }
+
+/* ---------- Карточки и формы ---------- */
+
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 14px; padding: 1.25rem; margin-bottom: 1.25rem;
+}
+.card > :last-child { margin-bottom: 0; }
+
+/* Карточка-бирка для входа и приглашений: отверстие сверху, как у подарочной бирки. */
+.tag-card {
+  position: relative; width: min(420px, 100%);
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px 8px 22px 22px; padding: 3rem 1.5rem 1.5rem;
+}
+.tag-card::before {
+  content: ""; position: absolute; top: 1rem; left: 50%; translate: -50% 0;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: var(--bg); border: 2px solid var(--accent);
+}
+
+label { display: block; font-weight: 600; margin: 0 0 .35rem; }
+.field { margin-bottom: 1rem; }
+input[type="text"], input[type="password"], input[type="number"], select {
+  width: 100%; padding: .65rem .8rem; font: inherit;
+  color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 10px;
+}
+input[type="color"] {
+  width: 3rem; height: 2.4rem; padding: 0; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--bg); cursor: pointer;
+}
+.row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+.row > .grow { flex: 1 1 12rem; }
+
+.btn {
+  font: inherit; font-weight: 600; cursor: pointer;
+  padding: .6rem 1.1rem; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+}
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn.danger { color: var(--danger); }
+.btn.small { padding: .3rem .7rem; font-size: .9rem; }
+.btn[disabled] { opacity: .6; cursor: progress; }
+.btn.block { width: 100%; }
+
+/* ---------- Темы в настройках ---------- */
+
+.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: .75rem; }
+.swatch {
+  font: inherit; text-align: left; cursor: pointer; padding: .6rem;
+  border-radius: 12px; border: 2px solid var(--border); background: var(--surface-2);
+  color: var(--text);
+}
+.swatch[aria-pressed="true"] { border-color: var(--accent); }
+.swatch-preview {
+  height: 56px; border-radius: 8px; margin-bottom: .5rem; position: relative;
+  background: var(--bg); border: 1px solid var(--border);
+}
+.swatch-preview::before {
+  content: ""; position: absolute; inset: 10px 40% 10px 10px; border-radius: 5px; background: var(--surface);
+  border: 1px solid var(--border);
+}
+.swatch-preview::after {
+  content: ""; position: absolute; right: 12px; bottom: 12px; width: 22px; height: 22px;
+  border-radius: 50%; background: var(--accent);
+}
+/* Миниатюра темы использует цвета самой темы, поэтому подпись читается на её фоне. */
+.swatch-name { color: var(--text); }
+.swatch-auto .swatch-preview {
+  background: linear-gradient(105deg, #f5f4fb 50%, #17161f 50%);
+}
+.swatch-auto .swatch-preview::before, .swatch-auto .swatch-preview::after { display: none; }
+
+/* ---------- Таблицы ---------- */
+
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: .55rem .6rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
+th { color: var(--muted); font-weight: 600; font-size: .9rem; }
+td.actions { white-space: nowrap; }
+.badge {
+  display: inline-block; padding: .1rem .55rem; border-radius: 999px; font-size: .8rem;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+}
+
+.link-box { display: flex; gap: .5rem; margin-top: .75rem; flex-wrap: wrap; }
+.link-box input { flex: 1 1 16rem; }
+
+/* ---------- Уведомление ---------- */
+
+#toast {
+  position: fixed; left: 50%; bottom: 1.25rem; translate: -50% 0;
+  background: var(--accent); color: var(--accent-ink); font-weight: 600;
+  padding: .6rem 1.1rem; border-radius: 999px;
+  opacity: 0; pointer-events: none; transition: opacity .2s;
+}
+#toast.show { opacity: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

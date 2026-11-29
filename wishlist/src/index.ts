@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import type { Context } from "hono";
+import type { Context, Next } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 
 type Env = { DB: D1Database; SETUP_TOKEN?: string };
@@ -469,6 +469,294 @@ app.get("/api/timers", async (c) => {
     .prepare("SELECT id, title, event_date AS date, yearly, color FROM events ORDER BY event_date")
     .all();
   return c.json({ birthdays: birthdays.results, events: events.results });
+});
+
+// ---------- Вишлисты и желания ----------
+
+const VISIBILITIES = ["private", "members"];
+const CURRENCIES = ["₽", "$", "€"];
+const MAX_LISTS = 20;
+const MAX_WISHES = 200;
+
+// Все запросы этого раздела — только для вошедших.
+const needLogin = async (c: Ctx, next: Next) => {
+  if (!c.get("user")) return c.json({ error: "Нужно войти." }, 401);
+  await next();
+};
+for (const path of [
+  "/api/wishlists", "/api/wishlists/*", "/api/wishes/*", "/api/people", "/api/people/*", "/api/feed",
+]) {
+  app.use(path, needLogin);
+}
+
+type ListRow = {
+  id: number;
+  owner_id: number;
+  title: string;
+  description: string | null;
+  visibility: string;
+  owner_name: string;
+};
+
+// Ссылки принимаем только http(s); для картинок только https (так требует политика безопасности сайта).
+function parseHttpUrl(v: unknown, httpsOnly: boolean): { ok: boolean; value: string | null } {
+  const raw = str(v).trim();
+  if (!raw) return { ok: true, value: null };
+  if (raw.length > 2000) return { ok: false, value: null };
+  try {
+    const u = new URL(raw);
+    const good = u.protocol === "https:" || (!httpsOnly && u.protocol === "http:");
+    return good ? { ok: true, value: u.toString() } : { ok: false, value: null };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+
+type WishInput = {
+  title: string;
+  url: string | null;
+  price: number | null;
+  currency: string;
+  priority: number;
+  note: string | null;
+  image_url: string | null;
+};
+
+function parseWish(b: Record<string, unknown>): { error: string } | { data: WishInput } {
+  const title = str(b.title).trim();
+  if (title.length < 1 || title.length > 120) return { error: "Название: от 1 до 120 символов." };
+  const url = parseHttpUrl(b.url, false);
+  if (!url.ok) return { error: "Ссылка должна начинаться с http:// или https://." };
+  const image = parseHttpUrl(b.image_url, true);
+  if (!image.ok) return { error: "Ссылка на картинку должна начинаться с https://." };
+
+  let price: number | null = null;
+  const rawPrice = (typeof b.price === "number" ? String(b.price) : str(b.price))
+    .replace(/\s/g, "")
+    .replace(",", ".");
+  if (rawPrice !== "") {
+    const n = Number(rawPrice);
+    if (!Number.isFinite(n) || n < 0 || n > 10_000_000) return { error: "Цена указана неверно." };
+    price = Math.round(n * 100) / 100;
+  }
+  const currency = CURRENCIES.includes(str(b.currency)) ? str(b.currency) : "₽";
+  const priority = Number(b.priority);
+  if (!Number.isInteger(priority) || priority < 1 || priority > 3) return { error: "Неверный приоритет." };
+  const note = str(b.note).trim().slice(0, 500) || null;
+  return { data: { title, url: url.value, price, currency, priority, note, image_url: image.value } };
+}
+
+// Список, который текущий человек вправе видеть: свой или открытый для всех. Иначе null (как будто его нет).
+async function getVisibleList(c: Ctx, id: number): Promise<ListRow | null> {
+  const user = c.get("user")!;
+  const row = await c.env.DB.prepare(
+    `SELECT w.id, w.owner_id, w.title, w.description, w.visibility, u.username AS owner_name
+       FROM wishlists w JOIN users u ON u.id = w.owner_id
+      WHERE w.id = ? AND u.disabled = 0`,
+  )
+    .bind(id)
+    .first<ListRow>();
+  if (!row) return null;
+  return row.owner_id === user.id || row.visibility === "members" ? row : null;
+}
+
+async function ownsList(c: Ctx, id: number): Promise<boolean> {
+  const user = c.get("user")!;
+  const r = await c.env.DB.prepare("SELECT 1 AS x FROM wishlists WHERE id = ? AND owner_id = ?")
+    .bind(id, user.id)
+    .first();
+  return !!r;
+}
+
+async function ownsWish(c: Ctx, id: number): Promise<boolean> {
+  const user = c.get("user")!;
+  const r = await c.env.DB.prepare(
+    "SELECT 1 AS x FROM wishes w JOIN wishlists l ON l.id = w.wishlist_id WHERE w.id = ? AND l.owner_id = ?",
+  )
+    .bind(id, user.id)
+    .first();
+  return !!r;
+}
+
+function parseListFields(b: Record<string, unknown>):
+  { error: string } | { data: { title: string; description: string | null; visibility: string } } {
+  const title = str(b.title).trim();
+  if (title.length < 1 || title.length > 60) return { error: "Название списка: от 1 до 60 символов." };
+  const description = str(b.description).trim().slice(0, 200) || null;
+  const visibility = str(b.visibility);
+  if (!VISIBILITIES.includes(visibility)) return { error: "Неверная настройка доступа." };
+  return { data: { title, description, visibility } };
+}
+
+const COUNTS_SQL = `
+  (SELECT COUNT(*) FROM wishes x WHERE x.wishlist_id = w.id) AS total,
+  (SELECT COUNT(*) FROM wishes x WHERE x.wishlist_id = w.id AND x.received = 0) AS active`;
+
+// Мои списки
+app.get("/api/wishlists", async (c) => {
+  const user = c.get("user")!;
+  const { results } = await c.env.DB.prepare(
+    `SELECT w.id, w.title, w.description, w.visibility, ${COUNTS_SQL}
+       FROM wishlists w WHERE w.owner_id = ? ORDER BY w.id`,
+  )
+    .bind(user.id)
+    .all();
+  return c.json({ lists: results });
+});
+
+app.post("/api/wishlists", async (c) => {
+  const user = c.get("user")!;
+  const parsed = parseListFields(await readBody(c));
+  if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+  const count = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM wishlists WHERE owner_id = ?")
+    .bind(user.id)
+    .first<{ n: number }>();
+  if (count && count.n >= MAX_LISTS) return c.json({ error: `Можно создать не больше ${MAX_LISTS} списков.` }, 400);
+  const now = Date.now();
+  const { title, description, visibility } = parsed.data;
+  const r = await c.env.DB.prepare(
+    "INSERT INTO wishlists (owner_id, title, description, visibility, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+  )
+    .bind(user.id, title, description, visibility, now, now)
+    .run();
+  return c.json({ id: Number(r.meta.last_row_id) });
+});
+
+// Один список с желаниями
+app.get("/api/wishlists/:id", async (c) => {
+  const user = c.get("user")!;
+  const id = Number(c.req.param("id"));
+  const list = await getVisibleList(c, id);
+  if (!list) return c.json({ error: "Список не найден." }, 404);
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, title, url, price, currency, priority, note, image_url, received, created_at
+       FROM wishes WHERE wishlist_id = ? ORDER BY id DESC`,
+  )
+    .bind(id)
+    .all();
+  return c.json({ list: { ...list, mine: list.owner_id === user.id }, wishes: results });
+});
+
+app.patch("/api/wishlists/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!(await ownsList(c, id))) return c.json({ error: "Список не найден." }, 404);
+  const parsed = parseListFields(await readBody(c));
+  if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+  const { title, description, visibility } = parsed.data;
+  await c.env.DB.prepare(
+    "UPDATE wishlists SET title = ?, description = ?, visibility = ?, updated_at = ? WHERE id = ?",
+  )
+    .bind(title, description, visibility, Date.now(), id)
+    .run();
+  return c.json({ ok: true });
+});
+
+app.delete("/api/wishlists/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!(await ownsList(c, id))) return c.json({ error: "Список не найден." }, 404);
+  // Желания удаляются вместе со списком (ON DELETE CASCADE), но на всякий случай чистим явно.
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM wishes WHERE wishlist_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM wishlists WHERE id = ?").bind(id),
+  ]);
+  return c.json({ ok: true });
+});
+
+// Желания
+app.post("/api/wishlists/:id/wishes", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!(await ownsList(c, id))) return c.json({ error: "Список не найден." }, 404);
+  const parsed = parseWish(await readBody(c));
+  if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+  const count = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM wishes WHERE wishlist_id = ?")
+    .bind(id)
+    .first<{ n: number }>();
+  if (count && count.n >= MAX_WISHES) return c.json({ error: `В списке не больше ${MAX_WISHES} желаний.` }, 400);
+  const w = parsed.data;
+  const r = await c.env.DB.prepare(
+    `INSERT INTO wishes (wishlist_id, title, url, price, currency, priority, note, image_url, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(id, w.title, w.url, w.price, w.currency, w.priority, w.note, w.image_url, Date.now())
+    .run();
+  return c.json({ id: Number(r.meta.last_row_id) });
+});
+
+app.put("/api/wishes/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!(await ownsWish(c, id))) return c.json({ error: "Желание не найдено." }, 404);
+  const parsed = parseWish(await readBody(c));
+  if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+  const w = parsed.data;
+  await c.env.DB.prepare(
+    `UPDATE wishes SET title = ?, url = ?, price = ?, currency = ?, priority = ?, note = ?, image_url = ?
+      WHERE id = ?`,
+  )
+    .bind(w.title, w.url, w.price, w.currency, w.priority, w.note, w.image_url, id)
+    .run();
+  return c.json({ ok: true });
+});
+
+app.post("/api/wishes/:id/received", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!(await ownsWish(c, id))) return c.json({ error: "Желание не найдено." }, 404);
+  const b = await readBody(c);
+  await c.env.DB.prepare("UPDATE wishes SET received = ? WHERE id = ?")
+    .bind(b.received === true ? 1 : 0, id)
+    .run();
+  return c.json({ ok: true });
+});
+
+app.delete("/api/wishes/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!(await ownsWish(c, id))) return c.json({ error: "Желание не найдено." }, 404);
+  await c.env.DB.prepare("DELETE FROM wishes WHERE id = ?").bind(id).run();
+  return c.json({ ok: true });
+});
+
+// Люди и их открытые списки
+app.get("/api/people", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT u.id, u.username,
+            (SELECT COUNT(*) FROM wishlists w WHERE w.owner_id = u.id AND w.visibility = 'members') AS lists
+       FROM users u WHERE u.disabled = 0 ORDER BY u.username_lower`,
+  ).all();
+  return c.json({ people: results });
+});
+
+app.get("/api/people/:id/wishlists", async (c) => {
+  const me = c.get("user")!;
+  const id = Number(c.req.param("id"));
+  const person = await c.env.DB.prepare("SELECT id, username FROM users WHERE id = ? AND disabled = 0")
+    .bind(id)
+    .first<{ id: number; username: string }>();
+  if (!person) return c.json({ error: "Человек не найден." }, 404);
+  const { results } = await c.env.DB.prepare(
+    `SELECT w.id, w.title, w.description, w.visibility, ${COUNTS_SQL}
+       FROM wishlists w
+      WHERE w.owner_id = ? AND (w.visibility = 'members' OR w.owner_id = ?)
+      ORDER BY w.id`,
+  )
+    .bind(id, me.id)
+    .all();
+  return c.json({ person, lists: results });
+});
+
+// Лента: что недавно добавили другие
+app.get("/api/feed", async (c) => {
+  const me = c.get("user")!;
+  const { results } = await c.env.DB.prepare(
+    `SELECT w.id, w.title, w.image_url, w.price, w.currency, w.created_at, w.wishlist_id,
+            l.title AS list_title, u.id AS owner_id, u.username AS owner_name
+       FROM wishes w
+       JOIN wishlists l ON l.id = w.wishlist_id
+       JOIN users u ON u.id = l.owner_id
+      WHERE l.visibility = 'members' AND u.disabled = 0 AND u.id != ? AND w.received = 0
+      ORDER BY w.created_at DESC LIMIT 12`,
+  )
+    .bind(me.id)
+    .all();
+  return c.json({ items: results });
 });
 
 // ---------- Администратор ----------

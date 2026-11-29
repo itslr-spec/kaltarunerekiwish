@@ -273,6 +273,8 @@ function shell(content, current) {
     h("a", { href, "aria-current": current === key ? "page" : null }, label);
   const nav = h("nav", null,
     link("#/", "Главная", "home"),
+    link("#/lists", "Мои списки", "lists"),
+    link("#/people", "Друзья", "people"),
     link("#/settings", "Настройки", "settings"),
     state.user && state.user.role === "admin" ? link("#/admin", "Админка", "admin") : null,
     h("button", {
@@ -389,7 +391,7 @@ async function inviteView(code) {
 
 async function homeView() {
   const user = state.user;
-  const data = await api("GET", "/api/timers");
+  const [data, feed] = await Promise.all([api("GET", "/api/timers"), api("GET", "/api/feed")]);
   const today = startOfToday();
 
   const items = [];
@@ -451,8 +453,22 @@ async function homeView() {
         : h("div", { class: "timers" }, cards),
     ),
     h("section", { class: "card" },
-      h("h2", null, "Вишлисты"),
-      h("p", { class: "muted" }, "Скоро здесь появятся твои вишлисты и лента друзей."),
+      h("h2", null, "Новое у друзей"),
+      feed.items.length === 0
+        ? h("p", { class: "muted" }, "Пока ничего нового. Загляни в ", h("a", { href: "#/people" }, "раздел друзей"), ".")
+        : h("div", { class: "feed" }, feed.items.map((w) =>
+            h("a", { class: "feed-item", href: `#/list/${w.wishlist_id}` },
+              wishImage(w.image_url, "feed-img"),
+              h("span", { class: "feed-text" },
+                h("strong", null, w.title),
+                h("span", { class: "muted" }, w.owner_name + " · " + w.list_title),
+              ),
+            ))),
+    ),
+    h("section", { class: "card" },
+      h("h2", null, "Мои вишлисты"),
+      h("p", { class: "muted" }, "Создавай списки и добавляй в них желания."),
+      h("a", { class: "btn primary", href: "#/lists" }, "Открыть мои списки"),
     ),
   ), "home");
 }
@@ -526,6 +542,257 @@ function settingsView() {
     h("section", { class: "card" }, h("h2", null, "День рождения"), bdayForm),
     h("section", { class: "card" }, h("h2", null, "Пароль"), pwForm),
   ), "settings");
+}
+
+// ---------- Вишлисты ----------
+
+const PRIORITIES = { 1: "Очень хочу", 2: "Хочу", 3: "Было бы неплохо" };
+const VISIBILITY = { members: "Видят все друзья", private: "Только я" };
+const CURRENCIES = ["₽", "$", "€"];
+
+// Общее модальное окно: build(dlg) возвращает содержимое.
+function openModal(build) {
+  const dlg = h("dialog", { class: "modal" });
+  dlg.append(h("div", { class: "cal-inner" }, build(dlg)));
+  document.body.append(dlg);
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.showModal();
+  return dlg;
+}
+
+const fmtPrice = (w) =>
+  w.price === null || w.price === undefined ? "" : Number(w.price).toLocaleString("ru-RU") + " " + w.currency;
+const safeHttp = (url) => typeof url === "string" && /^https?:\/\//i.test(url);
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return "ссылка"; }
+}
+function wishImage(url, cls) {
+  if (!safeHttp(url)) return null;
+  const img = h("img", { class: cls, src: url, alt: "", loading: "lazy", referrerpolicy: "no-referrer" });
+  img.addEventListener("error", () => img.remove());
+  return img;
+}
+
+function selectField(id, label, options, value) {
+  const sel = h("select", { id },
+    options.map(([v, text]) => h("option", { value: String(v) }, text)));
+  sel.value = String(value);
+  return { sel, node: h("div", { class: "field" }, h("label", { for: id }, label), sel) };
+}
+
+function openWishDialog(listId, wish, done) {
+  openModal((dlg) => {
+    const title = h("input", { type: "text", id: "wt", maxlength: "120", required: true, value: wish ? wish.title : "" });
+    const url = h("input", { type: "url", id: "wu", placeholder: "https://…", value: wish && wish.url ? wish.url : "" });
+    const price = h("input", { type: "text", id: "wp", inputmode: "decimal", placeholder: "Например: 1999",
+      value: wish && wish.price !== null ? String(wish.price) : "" });
+    const currency = selectField("wc", "Валюта", CURRENCIES.map((c) => [c, c]), wish ? wish.currency : "₽");
+    const priority = selectField("wr", "Насколько хочется",
+      Object.entries(PRIORITIES), wish ? wish.priority : 2);
+    const image = h("input", { type: "url", id: "wi", placeholder: "https://… (необязательно)", value: wish && wish.image_url ? wish.image_url : "" });
+    const note = h("textarea", { id: "wn", maxlength: "500", rows: "3" }, wish && wish.note ? wish.note : "");
+    const error = h("p", { class: "error", role: "alert" });
+    const button = h("button", { class: "btn primary", type: "submit" }, "Сохранить");
+    return h("form", { onsubmit: submitHandler(error, button, async () => {
+        const body = {
+          title: title.value, url: url.value, price: price.value, currency: currency.sel.value,
+          priority: Number(priority.sel.value), image_url: image.value, note: note.value,
+        };
+        if (wish) await api("PUT", `/api/wishes/${wish.id}`, body);
+        else await api("POST", `/api/wishlists/${listId}/wishes`, body);
+        dlg.close();
+        done();
+      }) },
+      h("h2", null, wish ? "Изменить желание" : "Новое желание"),
+      h("div", { class: "field" }, h("label", { for: "wt" }, "Название"), title),
+      h("div", { class: "field" }, h("label", { for: "wu" }, "Ссылка на товар"), url),
+      h("div", { class: "row" },
+        h("div", { class: "grow field" }, h("label", { for: "wp" }, "Цена"), price),
+        currency.node),
+      priority.node,
+      h("div", { class: "field" }, h("label", { for: "wi" }, "Ссылка на картинку"), image),
+      h("div", { class: "field" }, h("label", { for: "wn" }, "Заметка (размер, цвет, версия…)"), note),
+      h("div", { class: "row" }, button,
+        h("button", { class: "btn", type: "button", onclick: () => dlg.close() }, "Отмена")),
+      error,
+    );
+  });
+}
+
+function openListDialog(list, done) {
+  openModal((dlg) => {
+    const title = h("input", { type: "text", id: "lt", maxlength: "60", required: true, value: list ? list.title : "" });
+    const desc = h("input", { type: "text", id: "ld", maxlength: "200", value: list && list.description ? list.description : "" });
+    const vis = selectField("lv", "Кто видит список", Object.entries(VISIBILITY), list ? list.visibility : "members");
+    const error = h("p", { class: "error", role: "alert" });
+    const button = h("button", { class: "btn primary", type: "submit" }, "Сохранить");
+    return h("form", { onsubmit: submitHandler(error, button, async () => {
+        const body = { title: title.value, description: desc.value, visibility: vis.sel.value };
+        if (list) {
+          await api("PATCH", `/api/wishlists/${list.id}`, body);
+          dlg.close();
+          done();
+        } else {
+          const r = await api("POST", "/api/wishlists", body);
+          dlg.close();
+          location.hash = `#/list/${r.id}`;
+        }
+      }) },
+      h("h2", null, list ? "Изменить список" : "Новый список"),
+      h("div", { class: "field" }, h("label", { for: "lt" }, "Название"), title),
+      h("div", { class: "field" }, h("label", { for: "ld" }, "Описание"), desc),
+      vis.node,
+      h("div", { class: "row" }, button,
+        h("button", { class: "btn", type: "button", onclick: () => dlg.close() }, "Отмена")),
+      error,
+    );
+  });
+}
+
+function listCard(l, showVisibility) {
+  return h("a", { class: "list-card", href: `#/list/${l.id}` },
+    h("strong", null, l.title),
+    l.description ? h("span", { class: "muted" }, l.description) : null,
+    h("span", { class: "muted" }, `Желаний: ${l.active}` + (l.total > l.active ? ` (получено: ${l.total - l.active})` : "")),
+    showVisibility ? h("span", { class: "badge" }, VISIBILITY[l.visibility]) : null,
+  );
+}
+
+async function listsView() {
+  const { lists } = await api("GET", "/api/wishlists");
+  return shell(h("div", null,
+    h("div", { class: "list-head" },
+      h("h1", null, "Мои списки"),
+      h("button", { class: "btn primary", type: "button", onclick: () => openListDialog(null, render) }, "Новый список"),
+    ),
+    lists.length === 0
+      ? h("div", { class: "card" }, h("p", { class: "muted" }, "Списков пока нет. Создай первый, например «День рождения» или «Просто хочу»."))
+      : h("div", { class: "lists" }, lists.map((l) => listCard(l, true))),
+  ), "lists");
+}
+
+const listPrefs = { sort: "priority", hideReceived: false };
+const byPrice = (dir) => (a, b) => {
+  if (a.price === null && b.price === null) return 0;
+  if (a.price === null) return 1;
+  if (b.price === null) return -1;
+  return dir * (a.price - b.price);
+};
+const SORTERS = {
+  priority: (a, b) => a.priority - b.priority || b.id - a.id,
+  newest: (a, b) => b.id - a.id,
+  cheap: byPrice(1),
+  expensive: byPrice(-1),
+};
+
+async function listView(id) {
+  if (!Number.isInteger(id)) throw new Error("Список не найден.");
+  const { list, wishes } = await api("GET", `/api/wishlists/${id}`);
+  const mine = list.mine;
+  const grid = h("div", { class: "wishes" });
+
+  function card(w) {
+    const price = fmtPrice(w);
+    const toggle = async () => {
+      try { await api("POST", `/api/wishes/${w.id}/received`, { received: !w.received }); render(); }
+      catch (err) { toast(err.message); }
+    };
+    const remove = async () => {
+      if (!confirm("Удалить это желание?")) return;
+      try { await api("DELETE", `/api/wishes/${w.id}`); render(); }
+      catch (err) { toast(err.message); }
+    };
+    return h("article", { class: "wish" + (w.received ? " received" : "") },
+      wishImage(w.image_url, "wish-img"),
+      h("div", { class: "wish-body" },
+        h("div", { class: "wish-top" },
+          h("span", { class: "prio p" + w.priority }, PRIORITIES[w.priority]),
+          w.received ? h("span", { class: "badge" }, "Получено") : null),
+        h("h3", { class: "wish-title" }, w.title),
+        price ? h("div", { class: "wish-price" }, price) : null,
+        w.note ? h("p", { class: "wish-note" }, w.note) : null,
+        safeHttp(w.url)
+          ? h("a", { class: "btn small", href: w.url, target: "_blank", rel: "noopener noreferrer nofollow" }, "Открыть: " + hostOf(w.url))
+          : null,
+        mine ? h("div", { class: "row wish-actions" },
+          h("button", { class: "btn small", type: "button", onclick: () => openWishDialog(list.id, w, render) }, "Изменить"),
+          h("button", { class: "btn small", type: "button", onclick: toggle }, w.received ? "Вернуть в список" : "Получил(а)"),
+          h("button", { class: "btn small danger", type: "button", onclick: remove }, "Удалить"),
+        ) : null,
+      ),
+    );
+  }
+
+  function draw() {
+    const shown = wishes
+      .filter((w) => !(listPrefs.hideReceived && w.received))
+      .sort((a, b) => (a.received - b.received) || SORTERS[listPrefs.sort](a, b));
+    grid.replaceChildren(...(shown.length
+      ? shown.map(card)
+      : [h("p", { class: "muted" }, mine ? "Список пуст. Добавь первое желание." : "В списке пока ничего нет.")]));
+  }
+
+  const sortSel = h("select", { id: "sort", "aria-label": "Сортировка" },
+    [["priority", "По важности"], ["newest", "Сначала новые"], ["cheap", "Сначала дешёвые"], ["expensive", "Сначала дорогие"]]
+      .map(([v, t]) => h("option", { value: v }, t)));
+  sortSel.value = listPrefs.sort;
+  sortSel.addEventListener("change", () => { listPrefs.sort = sortSel.value; draw(); });
+  const hide = h("input", { type: "checkbox", id: "hide" });
+  hide.checked = listPrefs.hideReceived;
+  hide.addEventListener("change", () => { listPrefs.hideReceived = hide.checked; draw(); });
+  draw();
+
+  return shell(h("div", null,
+    h("a", { href: mine ? "#/lists" : `#/user/${list.owner_id}` }, mine ? "← Мои списки" : "← " + list.owner_name),
+    h("div", { class: "list-head" },
+      h("div", null,
+        h("h1", null, list.title),
+        list.description ? h("p", null, list.description) : null,
+        mine ? h("span", { class: "badge" }, VISIBILITY[list.visibility]) : h("span", { class: "muted" }, "Список человека: " + list.owner_name),
+      ),
+      mine ? h("div", { class: "row" },
+        h("button", { class: "btn primary", type: "button", onclick: () => openWishDialog(list.id, null, render) }, "Добавить желание"),
+        h("button", { class: "btn", type: "button", onclick: () => openListDialog(list, render) }, "Изменить список"),
+        h("button", { class: "btn danger", type: "button", onclick: async () => {
+          if (!confirm("Удалить список и все желания в нём?")) return;
+          try { await api("DELETE", `/api/wishlists/${list.id}`); location.hash = "#/lists"; }
+          catch (err) { toast(err.message); }
+        } }, "Удалить список"),
+      ) : null,
+    ),
+    h("div", { class: "toolbar" },
+      sortSel,
+      h("label", { class: "check", for: "hide" }, hide, " Скрыть полученное"),
+    ),
+    grid,
+  ), mine ? "lists" : "people");
+}
+
+async function peopleView() {
+  const { people } = await api("GET", "/api/people");
+  return shell(h("div", null,
+    h("h1", null, "Друзья"),
+    h("div", { class: "lists" }, people.map((p) => h("a", {
+      class: "list-card", href: p.id === state.user.id ? "#/lists" : `#/user/${p.id}`,
+    },
+      h("strong", null, p.username + (p.id === state.user.id ? " (это ты)" : "")),
+      h("span", { class: "muted" }, p.id === state.user.id ? "Твои списки" : `Открытых списков: ${p.lists}`),
+    ))),
+  ), "people");
+}
+
+async function userView(id) {
+  if (!Number.isInteger(id)) throw new Error("Человек не найден.");
+  if (id === state.user.id) { location.hash = "#/lists"; return h("div"); }
+  const { person, lists } = await api("GET", `/api/people/${id}/wishlists`);
+  return shell(h("div", null,
+    h("a", { href: "#/people" }, "← Друзья"),
+    h("h1", null, person.username),
+    lists.length === 0
+      ? h("div", { class: "card" }, h("p", { class: "muted" }, "У этого человека пока нет открытых списков."))
+      : h("div", { class: "lists" }, lists.map((l) => listCard(l, false))),
+  ), "people");
 }
 
 // ---------- Экран: администратор ----------
@@ -720,6 +987,10 @@ async function render() {
     else if (hash === "#/setup") mount(setupView());
     else if (hash.startsWith("#/invite/")) mount(await inviteView(hash.slice("#/invite/".length)));
     else if (hash === "#/settings") mount(settingsView());
+    else if (hash === "#/lists") mount(await listsView());
+    else if (hash.startsWith("#/list/")) mount(await listView(Number(hash.slice("#/list/".length))));
+    else if (hash === "#/people") mount(await peopleView());
+    else if (hash.startsWith("#/user/")) mount(await userView(Number(hash.slice("#/user/".length))));
     else if (hash === "#/admin") mount(await adminView());
     else mount(await homeView());
   } catch (err) {

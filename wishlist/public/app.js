@@ -302,7 +302,7 @@ function loginView() {
   const form = h("form", { onsubmit: submitHandler(error, button, async () => {
       await api("POST", "/api/login", { username: username.value, password: password.value });
       await loadMe();
-      location.hash = "#/";
+      goAfterLogin();
     }) },
     h("div", { class: "field" }, h("label", { for: "u" }, "Ник"), username),
     h("div", { class: "field" }, h("label", { for: "p" }, "Пароль"), password),
@@ -369,7 +369,7 @@ async function inviteView(code) {
         birth_day: bday.day(), birth_month: bday.month(),
       });
       await loadMe();
-      location.hash = "#/";
+      goAfterLogin();
     }) },
     isReset ? null : h("div", { class: "field" }, h("label", { for: "u" }, "Придумай ник"), username),
     isReset ? null : h("div", { class: "field" }, h("label", null, "День рождения"), bday.node,
@@ -512,6 +512,12 @@ function settingsView() {
     button, error,
   );
 
+  const bookmarkLink = h("a", {
+    class: "btn primary bookmarklet", draggable: "true",
+    href: "javascript:" + encodeURIComponent(bookmarkletCode(location.origin)),
+    onclick: (e) => { e.preventDefault(); toast("Не нажимай, а перетащи эту кнопку на панель закладок"); },
+  }, "В вишлист");
+  const copyHelper = h("input", { type: "text" });
   const bday = birthdayFields(user.birth_day, user.birth_month);
   const bdayError = h("p", { class: "error", role: "alert" });
   const bdayButton = h("button", { class: "btn primary", type: "submit" }, "Сохранить");
@@ -540,6 +546,14 @@ function settingsView() {
       ),
     ),
     h("section", { class: "card" }, h("h2", null, "День рождения"), bdayForm),
+    h("section", { class: "card" },
+      h("h2", null, "Закладка для магазинов"),
+      h("p", { class: "muted" }, "Если магазин (например, Читай-город) не даёт сайту прочитать страницу, добавляй желания закладкой: на странице товара нажми её, и откроется форма с уже заполненными названием, картинкой и ценой."),
+      h("div", { class: "row" },
+        bookmarkLink,
+        h("button", { class: "btn small", type: "button", onclick: () => copyText("javascript:" + bookmarkletCode(location.origin), copyHelper) }, "Скопировать код")),
+      h("p", { class: "muted" }, "Перетащи кнопку «В вишлист» на панель закладок браузера. На телефоне создай любую закладку, а потом замени её адрес на скопированный код."),
+    ),
     h("section", { class: "card" }, h("h2", null, "Пароль"), pwForm),
   ), "settings");
 }
@@ -581,21 +595,22 @@ function selectField(id, label, options, value) {
   return { sel, node: h("div", { class: "field" }, h("label", { for: id }, label), sel) };
 }
 
-function openWishDialog(listId, wish, done) {
+function openWishDialog(listId, wish, done, prefill) {
+  const src = wish || prefill || {};
   openModal((dlg) => {
     // Откуда взято желание: Steam или ничего (обычная ссылка). Сохраняем при редактировании.
-    let source = wish && wish.source ? wish.source : null;
-    let sourceId = wish && wish.source_id ? wish.source_id : null;
+    let source = src.source || null;
+    let sourceId = src.source_id || null;
 
-    const title = h("input", { type: "text", id: "wt", maxlength: "120", required: true, value: wish ? wish.title : "" });
-    const url = h("input", { type: "url", id: "wu", placeholder: "https://…", value: wish && wish.url ? wish.url : "" });
+    const title = h("input", { type: "text", id: "wt", maxlength: "120", required: true, value: src.title || "" });
+    const url = h("input", { type: "url", id: "wu", placeholder: "https://…", value: src.url || "" });
     const price = h("input", { type: "text", id: "wp", inputmode: "decimal", placeholder: "Например: 1999",
-      value: wish && wish.price !== null ? String(wish.price) : "" });
-    const currency = selectField("wc", "Валюта", CURRENCIES.map((c) => [c, c]), wish ? wish.currency : "₽");
+      value: src.price !== null && src.price !== undefined ? String(src.price) : "" });
+    const currency = selectField("wc", "Валюта", CURRENCIES.map((c) => [c, c]), CURRENCIES.includes(src.currency) ? src.currency : "₽");
     const priority = selectField("wr", "Насколько хочется",
-      Object.entries(PRIORITIES), wish ? wish.priority : 2);
-    const image = h("input", { type: "url", id: "wi", placeholder: "https://… (необязательно)", value: wish && wish.image_url ? wish.image_url : "" });
-    const note = h("textarea", { id: "wn", maxlength: "500", rows: "3" }, wish && wish.note ? wish.note : "");
+      Object.entries(PRIORITIES), src.priority || 2);
+    const image = h("input", { type: "url", id: "wi", placeholder: "https://… (необязательно)", value: src.image_url || "" });
+    const note = h("textarea", { id: "wn", maxlength: "500", rows: "3" }, src.note || "");
     const error = h("p", { class: "error", role: "alert" });
     const button = h("button", { class: "btn primary", type: "submit" }, "Сохранить");
 
@@ -746,7 +761,7 @@ function renderGame(game) {
   return out.filter(Boolean);
 }
 
-function openListDialog(list, done) {
+function openListDialog(list, done, onCreated) {
   openModal((dlg) => {
     const title = h("input", { type: "text", id: "lt", maxlength: "60", required: true, value: list ? list.title : "" });
     const desc = h("input", { type: "text", id: "ld", maxlength: "200", value: list && list.description ? list.description : "" });
@@ -762,7 +777,8 @@ function openListDialog(list, done) {
         } else {
           const r = await api("POST", "/api/wishlists", body);
           dlg.close();
-          location.hash = `#/list/${r.id}`;
+          if (onCreated) onCreated(r.id);
+          else location.hash = `#/list/${r.id}`;
         }
       }) },
       h("h2", null, list ? "Изменить список" : "Новый список"),
@@ -922,6 +938,65 @@ async function userView(id) {
       ? h("div", { class: "card" }, h("p", { class: "muted" }, "У этого человека пока нет открытых списков."))
       : h("div", { class: "lists" }, lists.map((l) => listCard(l, false))),
   ), "people");
+}
+
+// ---------- Закладка для магазинов ----------
+
+// Код закладки. Он выполняется на странице магазина, в браузере самого человека, поэтому
+// магазин не может его заблокировать: берёт название, картинку и цену со страницы и открывает наш сайт.
+function bookmarkletCode(origin) {
+  return "(function(){var d=document,q=function(s){var e=d.querySelector(s);return e?(e.getAttribute('content')||''):''};" +
+    "var t=q('meta[property=\"og:title\"]')||q('meta[name=\"twitter:title\"]'),i=q('meta[property=\"og:image\"]')||q('meta[name=\"twitter:image\"]')," +
+    "p=q('meta[property=\"product:price:amount\"]')||q('meta[property=\"og:price:amount\"]'),c=q('meta[property=\"product:price:currency\"]')||q('meta[property=\"og:price:currency\"]');" +
+    "try{var ss=d.querySelectorAll('script[type=\"application/ld+json\"]');for(var a=0;a<ss.length;a++){var j=JSON.parse(ss[a].textContent);" +
+    "var arr=Array.isArray(j)?j:(j['@graph']||[j]);for(var k=0;k<arr.length;k++){var o=arr[k];" +
+    "if(o&&(o['@type']==='Product'||(Array.isArray(o['@type'])&&o['@type'].indexOf('Product')>-1))){t=t||o.name;" +
+    "if(!i&&o.image){i=Array.isArray(o.image)?o.image[0]:o.image;if(i&&i.url)i=i.url}" +
+    "var f=Array.isArray(o.offers)?o.offers[0]:o.offers;if(f){p=p||f.price||f.lowPrice;c=c||f.priceCurrency}}}}}catch(e){}" +
+    "try{i=i?new URL(String(i),location.href).href:''}catch(e){i=''}" +
+    "var u=new URLSearchParams({t:String(t||d.title||'').slice(0,120),u:location.href,i:String(i||''),p:String(p||''),c:String(c||'')});" +
+    "window.open(" + JSON.stringify(origin) + "+'/#/add?'+u.toString(),'_blank')})();";
+}
+
+const CURRENCY_BY_CODE = { RUB: "₽", RUR: "₽", USD: "$", EUR: "€" };
+
+async function addView(hash) {
+  const q = new URLSearchParams(hash.includes("?") ? hash.slice(hash.indexOf("?") + 1) : "");
+  const rawPrice = Number(String(q.get("p") || "").replace(/\s/g, "").replace(",", "."));
+  const prefill = {
+    title: (q.get("t") || "").slice(0, 120),
+    url: /^https?:\/\//i.test(q.get("u") || "") ? q.get("u") : "",
+    image_url: /^https:\/\//i.test(q.get("i") || "") ? q.get("i") : "",
+    price: Number.isFinite(rawPrice) && rawPrice >= 0 && String(q.get("p") || "").trim() !== "" ? rawPrice : null,
+    currency: CURRENCY_BY_CODE[String(q.get("c") || "").toUpperCase()] || "₽",
+  };
+  const { lists } = await api("GET", "/api/wishlists");
+  const finish = (listId) => { location.hash = `#/list/${listId}`; };
+
+  let body;
+  if (lists.length === 0) {
+    body = [
+      h("p", { class: "muted" }, "У тебя пока нет списков. Создай первый, и желание добавится в него."),
+      h("button", { class: "btn primary", type: "button",
+        onclick: () => openListDialog(null, null, (id) => openWishDialog(id, null, () => finish(id), prefill)) }, "Создать список"),
+    ];
+  } else {
+    const sel = selectField("al", "В какой список добавить", lists.map((l) => [l.id, l.title]), lists[0].id);
+    body = [
+      sel.node,
+      h("button", { class: "btn primary", type: "button",
+        onclick: () => openWishDialog(Number(sel.sel.value), null, () => finish(Number(sel.sel.value)), prefill) }, "Продолжить"),
+    ];
+  }
+  return shell(h("div", null,
+    h("h1", null, "Добавить в вишлист"),
+    h("section", { class: "card" },
+      h("strong", null, prefill.title || "Название не нашлось, впишешь вручную"),
+      prefill.url ? h("p", { class: "muted" }, hostOf(prefill.url)) : null,
+      prefill.price !== null ? h("p", null, fmtPrice(prefill)) : null,
+      ...body,
+    ),
+  ), "lists");
 }
 
 // ---------- Экран: администратор ----------
@@ -1098,6 +1173,16 @@ async function adminView() {
 
 // ---------- Маршрутизация ----------
 
+// Если человек шёл по ссылке «добавить в вишлист», но не был вошёл, после входа возвращаем его туда.
+function goAfterLogin() {
+  let pending = null;
+  try {
+    pending = sessionStorage.getItem("pendingHash");
+    sessionStorage.removeItem("pendingHash");
+  } catch { /* sessionStorage недоступен */ }
+  location.hash = pending && pending.startsWith("#/add") ? pending : "#/";
+}
+
 async function loadMe() {
   const { user } = await api("GET", "/api/me");
   state.user = user;
@@ -1108,7 +1193,13 @@ async function render() {
   const hash = location.hash || "#/";
   const publicRoute = hash === "#/login" || hash === "#/setup" || hash.startsWith("#/invite/");
 
-  if (!state.user && !publicRoute) { location.hash = "#/login"; return; }
+  if (!state.user && !publicRoute) {
+    if (hash.startsWith("#/add")) {
+      try { sessionStorage.setItem("pendingHash", hash); } catch { /* не страшно */ }
+    }
+    location.hash = "#/login";
+    return;
+  }
   if (state.user && (hash === "#/login" || hash === "#/setup")) { location.hash = "#/"; return; }
 
   try {
@@ -1117,6 +1208,7 @@ async function render() {
     else if (hash.startsWith("#/invite/")) mount(await inviteView(hash.slice("#/invite/".length)));
     else if (hash === "#/settings") mount(settingsView());
     else if (hash === "#/lists") mount(await listsView());
+    else if (hash.startsWith("#/add")) mount(await addView(hash));
     else if (hash.startsWith("#/list/")) mount(await listView(Number(hash.slice("#/list/".length))));
     else if (hash === "#/people") mount(await peopleView());
     else if (hash.startsWith("#/user/")) mount(await userView(Number(hash.slice("#/user/".length))));

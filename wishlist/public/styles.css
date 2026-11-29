@@ -347,3 +347,6 @@ dialog.modal.wide { width: min(780px, 96vw); }
   color: #fff; font-size: 1.4rem; background: rgba(0, 0, 0, .35);
 }
 .game-price { font-weight: 700; font-size: 1.15rem; margin: .5rem 0 .25rem; }
+
+/* ---------- Закладка ---------- */
+a.bookmarklet { text-decoration: none; cursor: grab; }

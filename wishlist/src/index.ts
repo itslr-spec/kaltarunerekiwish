@@ -1101,7 +1101,7 @@ app.post("/api/lookup", async (c) => {
     }
     const page = await pagePreview(u);
     if (!page) {
-      return c.json({ found: false, message: "Не удалось прочитать страницу (многие магазины это запрещают). Заполни поля вручную." });
+      return c.json({ found: false, message: "Магазин не даёт прочитать страницу. Заполни поля вручную или добавь желание закладкой из «Настроек»." });
     }
     return c.json({ found: true, item: page });
   }

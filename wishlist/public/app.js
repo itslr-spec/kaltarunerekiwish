@@ -60,6 +60,151 @@ function toast(message) {
 const fmtDate = (ts) =>
   ts ? new Date(ts).toLocaleString("ru-RU", { dateStyle: "medium", timeStyle: "short" }) : "—";
 
+// ---------- Даты, таймеры и календарь ----------
+
+const MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь",
+  "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
+const MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня",
+  "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+
+const pad = (n) => String(n).padStart(2, "0");
+const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+const sameDay = (a, b) => a.getFullYear() === b.getFullYear()
+  && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+const fmtDay = (d) => d.getDate() + " " + MONTHS_GEN[d.getMonth()];
+
+// Дата в году y; 29 февраля в невисокосный год переносится на 28 февраля.
+function dateIn(y, month, day) {
+  if (month === 2 && day === 29 && !isLeap(y)) day = 28;
+  return new Date(y, month - 1, day);
+}
+function startOfToday() {
+  const n = new Date();
+  return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+}
+// Ближайшее наступление ежегодной даты (сегодняшняя дата тоже считается).
+function nextYearly(month, day) {
+  const today = startOfToday();
+  let d = dateIn(today.getFullYear(), month, day);
+  if (d < today) d = dateIn(today.getFullYear() + 1, month, day);
+  return d;
+}
+function parseIso(s) {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function countdownText(ts) {
+  if (ts === startOfToday().getTime()) return "Сегодня!";
+  const s = Math.max(0, Math.floor((ts - Date.now()) / 1000));
+  const days = Math.floor(s / 86400);
+  const hh = Math.floor((s % 86400) / 3600);
+  const mm = Math.floor((s % 3600) / 60);
+  return `${days} д ${pad(hh)}:${pad(mm)}:${pad(s % 60)}`;
+}
+
+// Один общий секундный таймер обновляет все счётчики, которые сейчас есть на странице.
+function tickCountdowns() {
+  for (const el of document.querySelectorAll("[data-countdown]")) {
+    el.textContent = countdownText(Number(el.dataset.countdown));
+  }
+}
+setInterval(tickCountdowns, 1000);
+
+function birthdayFields(day, month) {
+  const dSel = h("select", { "aria-label": "День", required: true },
+    h("option", { value: "" }, "День"),
+    Array.from({ length: 31 }, (_, i) => h("option", { value: String(i + 1) }, String(i + 1))));
+  const mSel = h("select", { "aria-label": "Месяц", required: true },
+    h("option", { value: "" }, "Месяц"),
+    MONTHS_GEN.map((m, i) => h("option", { value: String(i + 1) }, m)));
+  if (day) dSel.value = String(day);
+  if (month) mSel.value = String(month);
+  return { node: h("div", { class: "row" }, dSel, mSel), day: () => Number(dSel.value), month: () => Number(mSel.value) };
+}
+
+// Что приходится на конкретный день: дни рождения и события.
+function itemsOn(data, date) {
+  const out = [];
+  for (const b of data.birthdays) {
+    if (sameDay(dateIn(date.getFullYear(), b.month, b.day), date)) {
+      out.push({ icon: "🎂", title: b.username, color: null });
+    }
+  }
+  for (const e of data.events) {
+    const base = parseIso(e.date);
+    const hit = e.yearly
+      ? sameDay(dateIn(date.getFullYear(), base.getMonth() + 1, base.getDate()), date)
+      : sameDay(base, date);
+    if (hit) out.push({ icon: "📅", title: e.title, color: e.color });
+  }
+  return out;
+}
+
+// Окно-календарь, как в Windows: сетка месяца, сегодня выделено, можно листать месяцы.
+function openCalendar(data, focus) {
+  let view = new Date(focus.getFullYear(), focus.getMonth(), 1);
+  let selected = focus;
+  const dlg = h("dialog", { class: "calendar", "aria-label": "Календарь" });
+  const inner = h("div", { class: "cal-inner" });
+  dlg.append(inner);
+  document.body.append(dlg);
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+
+  const go = (delta) => { view = new Date(view.getFullYear(), view.getMonth() + delta, 1); draw(); };
+
+  function draw() {
+    const today = startOfToday();
+    const first = new Date(view.getFullYear(), view.getMonth(), 1);
+    const total = new Date(view.getFullYear(), view.getMonth() + 1, 0).getDate();
+    const blanks = (first.getDay() + 6) % 7; // неделя начинается с понедельника
+
+    const cells = [];
+    for (let i = 0; i < blanks; i++) cells.push(h("span", { class: "cal-empty" }));
+    for (let day = 1; day <= total; day++) {
+      const date = new Date(view.getFullYear(), view.getMonth(), day);
+      const items = itemsOn(data, date);
+      const dots = items.slice(0, 3).map((it) => {
+        const dot = h("i", { class: "cal-dot" });
+        if (it.color) dot.style.setProperty("--ev", it.color);
+        return dot;
+      });
+      cells.push(h("button", {
+        type: "button",
+        class: "cal-day" + (sameDay(date, today) ? " today" : "") + (sameDay(date, selected) ? " selected" : ""),
+        "aria-label": fmtDay(date) + (items.length ? ", событий: " + items.length : ""),
+        "aria-pressed": String(sameDay(date, selected)),
+        onclick: () => { selected = date; draw(); },
+      }, String(day), h("span", { class: "cal-dots" }, dots)));
+    }
+
+    const chosen = itemsOn(data, selected);
+    inner.replaceChildren(
+      h("div", { class: "cal-head" },
+        h("button", { type: "button", class: "btn small", "aria-label": "Предыдущий месяц", onclick: () => go(-1) }, "‹"),
+        h("strong", { class: "cal-title" }, MONTHS[view.getMonth()][0].toUpperCase() + MONTHS[view.getMonth()].slice(1) + " " + view.getFullYear()),
+        h("button", { type: "button", class: "btn small", "aria-label": "Следующий месяц", onclick: () => go(1) }, "›"),
+      ),
+      h("div", { class: "cal-grid" },
+        WEEKDAYS.map((w) => h("span", { class: "cal-wd" }, w)), cells),
+      h("div", { class: "cal-list" },
+        h("strong", null, fmtDay(selected) + " " + selected.getFullYear()),
+        chosen.length === 0
+          ? h("p", { class: "muted" }, "В этот день ничего нет.")
+          : h("ul", null, chosen.map((it) => h("li", null, it.icon + " " + it.title))),
+      ),
+      h("div", { class: "row cal-foot" },
+        h("button", { type: "button", class: "btn small", onclick: () => { selected = today; view = new Date(today.getFullYear(), today.getMonth(), 1); draw(); } }, "Сегодня"),
+        h("button", { type: "button", class: "btn small", onclick: () => dlg.close() }, "Закрыть"),
+      ),
+    );
+  }
+  draw();
+  dlg.showModal();
+}
+
 // Отправка формы с блокировкой кнопки и показом ошибки.
 function submitHandler(errorEl, button, action) {
   return async (event) => {
@@ -210,17 +355,23 @@ async function inviteView(code) {
   const username = h("input", { type: "text", id: "u", autocomplete: "username", required: true });
   const password = h("input", { type: "password", id: "p", autocomplete: "new-password", required: true });
   const repeat = h("input", { type: "password", id: "p2", autocomplete: "new-password", required: true });
+  const bday = birthdayFields();
   const error = h("p", { class: "error", role: "alert" });
   const button = h("button", { class: "btn primary block", type: "submit" },
     isReset ? "Сохранить пароль" : "Создать аккаунт");
   const form = h("form", { onsubmit: submitHandler(error, button, async () => {
       if (password.value !== repeat.value) throw new Error("Пароли не совпадают.");
       if (isReset) await api("POST", "/api/reset", { code, password: password.value });
-      else await api("POST", "/api/register", { code, username: username.value, password: password.value });
+      else await api("POST", "/api/register", {
+        code, username: username.value, password: password.value,
+        birth_day: bday.day(), birth_month: bday.month(),
+      });
       await loadMe();
       location.hash = "#/";
     }) },
     isReset ? null : h("div", { class: "field" }, h("label", { for: "u" }, "Придумай ник"), username),
+    isReset ? null : h("div", { class: "field" }, h("label", null, "День рождения"), bday.node,
+      h("span", { class: "muted" }, "Друзья увидят только день и месяц, без года")),
     h("div", { class: "field" }, h("label", { for: "p" }, isReset ? "Новый пароль" : "Пароль"), password,
       h("span", { class: "muted" }, "Не короче 8 символов")),
     h("div", { class: "field" }, h("label", { for: "p2" }, "Повтори пароль"), repeat),
@@ -236,11 +387,71 @@ async function inviteView(code) {
 
 // ---------- Экраны: главная, настройки ----------
 
-function homeView() {
+async function homeView() {
+  const user = state.user;
+  const data = await api("GET", "/api/timers");
+  const today = startOfToday();
+
+  const items = [];
+  for (const b of data.birthdays) {
+    items.push({
+      icon: "🎂", color: null, date: nextYearly(b.month, b.day),
+      title: b.id === user.id ? b.username + " (ты)" : b.username,
+    });
+  }
+  for (const e of data.events) {
+    const base = parseIso(e.date);
+    const date = e.yearly ? nextYearly(base.getMonth() + 1, base.getDate()) : base;
+    if (date < today) continue; // прошедшие разовые события в ленте не нужны
+    items.push({ icon: "📅", title: e.title, color: e.color, date });
+  }
+  items.sort((a, b) => a.date - b.date);
+
+  const cards = items.map((it) => {
+    const count = h("span", { class: "countdown", "data-countdown": String(it.date.getTime()) }, countdownText(it.date.getTime()));
+    const card = h("button", {
+      type: "button",
+      class: "timer-card" + (sameDay(it.date, today) ? " today" : ""),
+      onclick: () => openCalendar(data, it.date),
+    },
+      h("span", { class: "timer-title" }, it.icon + " " + it.title),
+      h("span", { class: "timer-date" }, fmtDay(it.date)),
+      count,
+    );
+    if (it.color) card.style.setProperty("--ev", it.color);
+    return card;
+  });
+
+  let banner = null;
+  if (!user.birth_day || !user.birth_month) {
+    const fields = birthdayFields();
+    const error = h("p", { class: "error", role: "alert" });
+    const button = h("button", { class: "btn primary", type: "submit" }, "Сохранить");
+    banner = h("form", { class: "card",
+      onsubmit: submitHandler(error, button, async () => {
+        await api("PATCH", "/api/me/birthday", { birth_day: fields.day(), birth_month: fields.month() });
+        user.birth_day = fields.day();
+        user.birth_month = fields.month();
+        render();
+      }) },
+      h("h2", null, "Когда у тебя день рождения?"),
+      h("p", { class: "muted" }, "Друзья увидят таймер до него. Год не нужен."),
+      h("div", { class: "row" }, h("div", { class: "grow" }, fields.node), button),
+      error,
+    );
+  }
+
   return shell(h("div", null,
-    h("h1", null, "Привет, " + state.user.username),
-    h("div", { class: "card" },
-      h("h2", null, "Пока здесь пусто"),
+    h("h1", null, "Привет, " + user.username),
+    banner,
+    h("section", { class: "card" },
+      h("h2", null, "Ближайшие даты"),
+      cards.length === 0
+        ? h("p", { class: "muted" }, "Пока дат нет. Они появятся, когда друзья укажут дни рождения.")
+        : h("div", { class: "timers" }, cards),
+    ),
+    h("section", { class: "card" },
+      h("h2", null, "Вишлисты"),
       h("p", { class: "muted" }, "Скоро здесь появятся твои вишлисты и лента друзей."),
     ),
   ), "home");
@@ -285,6 +496,19 @@ function settingsView() {
     button, error,
   );
 
+  const bday = birthdayFields(user.birth_day, user.birth_month);
+  const bdayError = h("p", { class: "error", role: "alert" });
+  const bdayButton = h("button", { class: "btn primary", type: "submit" }, "Сохранить");
+  const bdayForm = h("form", { onsubmit: submitHandler(bdayError, bdayButton, async () => {
+      await api("PATCH", "/api/me/birthday", { birth_day: bday.day(), birth_month: bday.month() });
+      user.birth_day = bday.day();
+      user.birth_month = bday.month();
+      toast("Сохранено");
+    }) },
+    h("div", { class: "field" }, bday.node, h("span", { class: "muted" }, "Другие видят только день и месяц")),
+    bdayButton, bdayError,
+  );
+
   return shell(h("div", null,
     h("h1", null, "Настройки"),
     h("section", { class: "card" },
@@ -299,11 +523,69 @@ function settingsView() {
           onclick: () => save(current, null).catch((e) => toast(e.message)) }, "Вернуть цвет темы"),
       ),
     ),
+    h("section", { class: "card" }, h("h2", null, "День рождения"), bdayForm),
     h("section", { class: "card" }, h("h2", null, "Пароль"), pwForm),
   ), "settings");
 }
 
 // ---------- Экран: администратор ----------
+
+// Таймеры под даты: распродажи, встречи, праздники.
+async function eventsSection() {
+  const slot = h("div");
+  const title = h("input", { type: "text", id: "evt", maxlength: "60", required: true, placeholder: "Например: Летняя распродажа Steam" });
+  const date = h("input", { type: "date", id: "evd", required: true });
+  const color = h("input", { type: "color", id: "evc", value: "#ff6b8b", "aria-label": "Цвет" });
+  const yearly = h("input", { type: "checkbox", id: "evy" });
+  const error = h("p", { class: "error", role: "alert" });
+  const button = h("button", { class: "btn primary", type: "submit" }, "Добавить");
+
+  async function refresh() {
+    const { events } = await api("GET", "/api/timers");
+    if (events.length === 0) {
+      slot.replaceChildren(h("p", { class: "muted" }, "Событий пока нет."));
+      return;
+    }
+    const rows = events.map((e) => h("tr", null,
+      h("td", null, e.title),
+      h("td", null, parseIso(e.date).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })),
+      h("td", null, e.yearly ? "каждый год" : "один раз"),
+      h("td", { class: "actions" }, h("button", {
+        class: "btn small danger", type: "button",
+        onclick: async () => {
+          try { await api("DELETE", `/api/admin/events/${e.id}`); await refresh(); }
+          catch (err) { toast(err.message); }
+        },
+      }, "Удалить")),
+    ));
+    slot.replaceChildren(h("div", { class: "table-wrap" }, h("table", null,
+      h("thead", null, h("tr", null, h("th", null, "Событие"), h("th", null, "Дата"), h("th", null, "Повтор"), h("th", null, ""))),
+      h("tbody", null, rows))));
+  }
+
+  const form = h("form", { onsubmit: submitHandler(error, button, async () => {
+      await api("POST", "/api/admin/events", {
+        title: title.value, date: date.value, yearly: yearly.checked, color: color.value,
+      });
+      title.value = "";
+      yearly.checked = false;
+      await refresh();
+      toast("Событие добавлено");
+    }) },
+    h("div", { class: "row" },
+      h("div", { class: "grow field" }, h("label", { for: "evt" }, "Название"), title),
+      h("div", { class: "field" }, h("label", { for: "evd" }, "Дата"), date),
+      h("div", { class: "field" }, h("label", { for: "evc" }, "Цвет"), color),
+    ),
+    h("div", { class: "row" },
+      h("label", { class: "check", for: "evy" }, yearly, " Повторяется каждый год"),
+      button,
+    ),
+    error,
+  );
+  await refresh();
+  return h("section", { class: "card" }, h("h2", null, "События и таймеры"), form, slot);
+}
 
 async function adminView() {
   if (!state.user || state.user.role !== "admin") {
@@ -414,6 +696,7 @@ async function adminView() {
     h("section", { class: "card" }, h("h2", null, "Новое приглашение"), createForm),
     linkSlot,
     listsSlot,
+    await eventsSection(),
   ), "admin");
 }
 
@@ -438,7 +721,7 @@ async function render() {
     else if (hash.startsWith("#/invite/")) mount(await inviteView(hash.slice("#/invite/".length)));
     else if (hash === "#/settings") mount(settingsView());
     else if (hash === "#/admin") mount(await adminView());
-    else mount(homeView());
+    else mount(await homeView());
   } catch (err) {
     mount(h("div", { class: "center" }, h("div", { class: "tag-card" },
       h("h1", null, "Не получилось загрузить страницу"), h("p", null, err.message))));

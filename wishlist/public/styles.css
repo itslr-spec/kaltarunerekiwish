@@ -190,3 +190,57 @@ td.actions { white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* ---------- Таймеры ---------- */
+
+.timers { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: .75rem; }
+.timer-card {
+  font: inherit; color: var(--text); text-align: left; cursor: pointer;
+  display: flex; flex-direction: column; gap: .15rem;
+  padding: .8rem 1rem; border-radius: 12px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-left: 5px solid var(--ev, var(--accent));
+}
+.timer-card:hover { border-color: var(--ev, var(--accent)); }
+.timer-title { font-weight: 700; overflow-wrap: anywhere; }
+.timer-date { color: var(--muted); font-size: .9rem; }
+.countdown { font-variant-numeric: tabular-nums; font-size: 1.15rem; font-weight: 700; margin-top: .25rem; }
+.timer-card.today { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.timer-card.today .timer-date { color: inherit; opacity: .85; }
+
+/* ---------- Календарь ---------- */
+
+dialog.calendar {
+  padding: 0; border: 1px solid var(--border); border-radius: 16px;
+  background: var(--surface); color: var(--text); width: min(360px, 94vw);
+}
+dialog.calendar::backdrop { background: rgba(0, 0, 0, .55); }
+.cal-inner { padding: 1.1rem; }
+.cal-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .75rem; }
+.cal-title { font-size: 1.05rem; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.cal-wd { text-align: center; color: var(--muted); font-size: .8rem; padding: .25rem 0; }
+.cal-day {
+  font: inherit; color: var(--text); cursor: pointer; position: relative;
+  aspect-ratio: 1; border-radius: 8px; border: 1px solid transparent;
+  background: transparent; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; padding: 0;
+}
+.cal-day:hover { background: var(--surface-2); }
+.cal-day.today { border-color: var(--accent); font-weight: 700; }
+.cal-day.selected { background: var(--accent); color: var(--accent-ink); }
+.cal-dots { display: flex; gap: 2px; height: 6px; margin-top: 1px; }
+.cal-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--ev, var(--accent)); }
+.cal-day.selected .cal-dot { background: var(--accent-ink); }
+.cal-list { margin-top: .9rem; padding-top: .75rem; border-top: 1px solid var(--border); min-height: 4.5rem; }
+.cal-list ul { margin: .4rem 0 0; padding-left: 1.1rem; }
+.cal-foot { margin-top: .75rem; justify-content: space-between; }
+
+/* ---------- Мелочи ---------- */
+
+.row select { flex: 1 1 8rem; width: auto; }
+label.check { display: inline-flex; align-items: center; gap: .5rem; font-weight: 400; margin: 0; }
+input[type="date"] {
+  padding: .55rem .8rem; font: inherit; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 10px;
+}

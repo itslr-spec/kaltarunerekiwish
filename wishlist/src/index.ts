@@ -4,7 +4,15 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 
 type Env = { DB: D1Database; SETUP_TOKEN?: string };
 type Role = "admin" | "user";
-type User = { id: number; username: string; role: Role; theme: string; accent: string | null };
+type User = {
+  id: number;
+  username: string;
+  role: Role;
+  theme: string;
+  accent: string | null;
+  birth_day: number | null;
+  birth_month: number | null;
+};
 type Vars = { user: User | null; sessionHash: string | null };
 type AppEnv = { Bindings: Env; Variables: Vars };
 type Ctx = Context<AppEnv>;
@@ -78,6 +86,26 @@ async function readBody(c: Ctx): Promise<Record<string, unknown>> {
   } catch {
     return {};
   }
+}
+
+// День и месяц рождения. 2000 — високосный год, поэтому 29 февраля допустимо.
+function parseBirthday(day: unknown, month: unknown): { day: number; month: number } | null {
+  const d = Number(day);
+  const m = Number(month);
+  if (!Number.isInteger(d) || !Number.isInteger(m) || m < 1 || m > 12 || d < 1) return null;
+  const t = new Date(Date.UTC(2000, m - 1, d));
+  return t.getUTCMonth() === m - 1 && t.getUTCDate() === d ? { day: d, month: m } : null;
+}
+
+function validIsoDate(s: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (y < 2000 || y > 2100) return false;
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d;
 }
 
 const USERNAME_RE = /^[\p{L}\p{N}_.-]{3,24}$/u;
@@ -181,7 +209,7 @@ app.use("/api/*", async (c, next) => {
   if (token) {
     const hash = await sha256(token);
     const row = await c.env.DB.prepare(
-      `SELECT u.id, u.username, u.role, u.theme, u.accent
+      `SELECT u.id, u.username, u.role, u.theme, u.accent, u.birth_day, u.birth_month
          FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`,
     )
@@ -301,6 +329,9 @@ app.post("/api/register", async (c) => {
   const bad = checkUsername(username) ?? checkPassword(password);
   if (bad) return c.json({ error: bad }, 400);
 
+  const birthday = parseBirthday(b.birth_day, b.birth_month);
+  if (!birthday) return c.json({ error: "Укажи день и месяц рождения." }, 400);
+
   const db = c.env.DB;
   const inv = await findInvite(db, b.code);
   if (!inv || inv.kind !== "signup") {
@@ -321,9 +352,9 @@ app.post("/api/register", async (c) => {
   try {
     const r = await db
       .prepare(
-        "INSERT INTO users (username, username_lower, password_hash, role, created_at, last_login_at) VALUES (?, ?, ?, 'user', ?, ?)",
+        "INSERT INTO users (username, username_lower, password_hash, role, created_at, last_login_at, birth_day, birth_month) VALUES (?, ?, ?, 'user', ?, ?, ?, ?)",
       )
-      .bind(username, username.toLowerCase(), passwordHash, Date.now(), Date.now())
+      .bind(username, username.toLowerCase(), passwordHash, Date.now(), Date.now(), birthday.day, birthday.month)
       .run();
     userId = Number(r.meta.last_row_id);
   } catch {
@@ -408,6 +439,38 @@ app.post("/api/me/password", async (c) => {
   return c.json({ ok: true });
 });
 
+// ---------- Дни рождения и таймеры ----------
+
+app.patch("/api/me/birthday", async (c) => {
+  const user = c.get("user");
+  if (!user) return c.json({ error: "Нужно войти." }, 401);
+  const b = await readBody(c);
+  const birthday = parseBirthday(b.birth_day, b.birth_month);
+  if (!birthday) return c.json({ error: "Укажи день и месяц рождения." }, 400);
+  await c.env.DB.prepare("UPDATE users SET birth_day = ?, birth_month = ? WHERE id = ?")
+    .bind(birthday.day, birthday.month, user.id)
+    .run();
+  return c.json({ ok: true });
+});
+
+// Всё, что нужно для ленты таймеров и календаря. Год рождения не хранится и не отдаётся.
+app.get("/api/timers", async (c) => {
+  if (!c.get("user")) return c.json({ error: "Нужно войти." }, 401);
+  const db = c.env.DB;
+  const birthdays = await db
+    .prepare(
+      `SELECT id, username, birth_day AS day, birth_month AS month
+         FROM users
+        WHERE disabled = 0 AND birth_day IS NOT NULL AND birth_month IS NOT NULL
+        ORDER BY username_lower`,
+    )
+    .all();
+  const events = await db
+    .prepare("SELECT id, title, event_date AS date, yearly, color FROM events ORDER BY event_date")
+    .all();
+  return c.json({ birthdays: birthdays.results, events: events.results });
+});
+
 // ---------- Администратор ----------
 
 const admin = new Hono<AppEnv>();
@@ -477,6 +540,35 @@ admin.post("/users/:id/disabled", async (c) => {
   if (r.meta.changes !== 1) return c.json({ error: "Пользователь не найден." }, 404);
   if (disabled) await c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id).run();
   return c.json({ ok: true });
+});
+
+admin.post("/events", async (c) => {
+  const user = c.get("user")!;
+  const b = await readBody(c);
+  const title = str(b.title).trim();
+  const date = str(b.date);
+  if (title.length < 1 || title.length > 60) {
+    return c.json({ error: "Название: от 1 до 60 символов." }, 400);
+  }
+  if (!validIsoDate(date)) return c.json({ error: "Укажи корректную дату." }, 400);
+  let color: string | null = null;
+  if (b.color !== null && b.color !== undefined) {
+    color = str(b.color);
+    if (!/^#[0-9a-fA-F]{6}$/.test(color)) return c.json({ error: "Неверный цвет." }, 400);
+  }
+  const r = await c.env.DB.prepare(
+    "INSERT INTO events (title, event_date, yearly, color, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+  )
+    .bind(title, date, b.yearly === true ? 1 : 0, color, user.id, Date.now())
+    .run();
+  return c.json({ id: Number(r.meta.last_row_id) });
+});
+
+admin.delete("/events/:id", async (c) => {
+  const r = await c.env.DB.prepare("DELETE FROM events WHERE id = ?")
+    .bind(Number(c.req.param("id")))
+    .run();
+  return r.meta.changes === 1 ? c.json({ ok: true }) : c.json({ error: "Событие не найдено." }, 404);
 });
 
 app.route("/api/admin", admin);

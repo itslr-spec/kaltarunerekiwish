@@ -583,6 +583,10 @@ function selectField(id, label, options, value) {
 
 function openWishDialog(listId, wish, done) {
   openModal((dlg) => {
+    // Откуда взято желание: Steam или ничего (обычная ссылка). Сохраняем при редактировании.
+    let source = wish && wish.source ? wish.source : null;
+    let sourceId = wish && wish.source_id ? wish.source_id : null;
+
     const title = h("input", { type: "text", id: "wt", maxlength: "120", required: true, value: wish ? wish.title : "" });
     const url = h("input", { type: "url", id: "wu", placeholder: "https://…", value: wish && wish.url ? wish.url : "" });
     const price = h("input", { type: "text", id: "wp", inputmode: "decimal", placeholder: "Например: 1999",
@@ -594,10 +598,62 @@ function openWishDialog(listId, wish, done) {
     const note = h("textarea", { id: "wn", maxlength: "500", rows: "3" }, wish && wish.note ? wish.note : "");
     const error = h("p", { class: "error", role: "alert" });
     const button = h("button", { class: "btn primary", type: "submit" }, "Сохранить");
+
+    // Автозаполнение: ссылка (Steam или любой магазин) или название игры.
+    const finder = h("input", { type: "text", id: "wf", autocomplete: "off", placeholder: "Ссылка на товар или название игры" });
+    const findBtn = h("button", { class: "btn", type: "button" }, "Найти");
+    const findMsg = h("p", { class: "muted find-msg", role: "status" });
+    const results = h("div", { class: "find-results" });
+
+    const fill = (item) => {
+      if (item.title) title.value = item.title;
+      if (item.url) url.value = item.url;
+      if (item.price !== null && item.price !== undefined) price.value = String(item.price);
+      if (item.currency) currency.sel.value = item.currency;
+      if (item.image_url) image.value = item.image_url;
+      source = item.source || null;
+      sourceId = item.source_id || null;
+    };
+
+    async function lookup(query) {
+      findMsg.textContent = "Ищу…";
+      results.replaceChildren();
+      findBtn.disabled = true;
+      try {
+        const r = await api("POST", "/api/lookup", { query });
+        if (r.candidates) {
+          findMsg.textContent = r.candidates.length ? "Выбери игру:" : "В Steam ничего не нашлось. Заполни поля вручную.";
+          results.replaceChildren(...r.candidates.map((cnd) => h("button", {
+            type: "button", class: "find-item",
+            onclick: () => lookup(`https://store.steampowered.com/app/${cnd.id}/`),
+          },
+            wishImage(cnd.image_url, "find-img"),
+            h("span", null, cnd.title + (cnd.price !== null ? " — " + cnd.price.toLocaleString("ru-RU") + " " + cnd.currency : "")),
+          )));
+        } else if (r.found) {
+          fill(r.item);
+          findMsg.textContent = r.item.source === "steam"
+            ? "Игра из Steam найдена. Проверь поля и сохрани."
+            : "Заполнено. Проверь поля и сохрани.";
+        } else {
+          findMsg.textContent = r.message || "Ничего не нашлось.";
+        }
+      } catch (err) {
+        findMsg.textContent = err.message;
+      } finally {
+        findBtn.disabled = false;
+      }
+    }
+    findBtn.addEventListener("click", () => { if (finder.value.trim()) lookup(finder.value.trim()); });
+    finder.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); findBtn.click(); }
+    });
+
     return h("form", { onsubmit: submitHandler(error, button, async () => {
         const body = {
           title: title.value, url: url.value, price: price.value, currency: currency.sel.value,
           priority: Number(priority.sel.value), image_url: image.value, note: note.value,
+          source, source_id: sourceId,
         };
         if (wish) await api("PUT", `/api/wishes/${wish.id}`, body);
         else await api("POST", `/api/wishlists/${listId}/wishes`, body);
@@ -605,6 +661,10 @@ function openWishDialog(listId, wish, done) {
         done();
       }) },
       h("h2", null, wish ? "Изменить желание" : "Новое желание"),
+      h("div", { class: "find-box" },
+        h("label", { for: "wf" }, "Автозаполнение"),
+        h("div", { class: "row" }, h("div", { class: "grow" }, finder), findBtn),
+        findMsg, results),
       h("div", { class: "field" }, h("label", { for: "wt" }, "Название"), title),
       h("div", { class: "field" }, h("label", { for: "wu" }, "Ссылка на товар"), url),
       h("div", { class: "row" },
@@ -618,6 +678,72 @@ function openWishDialog(listId, wish, done) {
       error,
     );
   });
+}
+
+// Окно игры: трейлер и скриншоты из Steam.
+async function openGameDialog(wish) {
+  const content = h("div", null, h("p", { class: "muted" }, "Загружаю…"));
+  const dlg = openModal((d) => h("div", null,
+    h("div", { class: "game-bar" },
+      h("h2", null, wish.title),
+      h("button", { class: "btn small", type: "button", onclick: () => d.close() }, "Закрыть")),
+    content));
+  dlg.classList.add("wide");
+  try {
+    const { game } = await api("GET", `/api/games/steam/${encodeURIComponent(wish.source_id)}`);
+    content.replaceChildren(...renderGame(game));
+  } catch (err) {
+    content.replaceChildren(h("p", { class: "error" }, err.message));
+  }
+}
+
+function renderGame(game) {
+  const media = [
+    ...game.movies.map((m) => ({ kind: "video", src: m.url, thumb: m.thumb || game.header_image, label: m.name })),
+    ...game.screenshots.map((x) => ({ kind: "img", src: x.full, thumb: x.thumb, label: "Скриншот" })),
+  ];
+  const stage = h("div", { class: "stage" });
+  const strip = h("div", { class: "strip" });
+  const thumbs = [];
+
+  function show(i) {
+    const m = media[i];
+    stage.replaceChildren(m.kind === "video"
+      ? h("video", { controls: true, playsinline: true, preload: "metadata", poster: m.thumb || null, src: m.src })
+      : h("img", { class: "stage-img", src: m.src, alt: m.label, referrerpolicy: "no-referrer" }));
+    thumbs.forEach((t, k) => t.setAttribute("aria-pressed", String(k === i)));
+  }
+  media.forEach((m, i) => {
+    const t = h("button", { type: "button", class: "strip-item", "aria-label": m.kind === "video" ? "Трейлер: " + m.label : "Скриншот " + (i + 1),
+      onclick: () => show(i) },
+      m.thumb ? h("img", { src: m.thumb, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : null,
+      m.kind === "video" ? h("span", { class: "play" }, "▶") : null);
+    thumbs.push(t);
+    strip.append(t);
+  });
+
+  let priceText = "";
+  if (game.price) {
+    const now = game.price.value.toLocaleString("ru-RU") + " " + game.price.currency;
+    priceText = game.price.discount > 0
+      ? `${now} (−${game.price.discount}%, было ${game.price.initial.toLocaleString("ru-RU")} ${game.price.currency})`
+      : now;
+  } else if (game.is_free) {
+    priceText = "Бесплатно";
+  }
+  const facts = [game.release_date ? "Выход: " + game.release_date : null, game.genres.length ? game.genres.join(", ") : null]
+    .filter(Boolean).join(" · ");
+
+  const out = [];
+  if (media.length) { out.push(stage, strip); show(0); }
+  else out.push(h("p", { class: "muted" }, "Для этой игры Steam не отдал скриншоты и трейлеры."));
+  out.push(
+    priceText ? h("p", { class: "game-price" }, priceText) : null,
+    facts ? h("p", { class: "muted" }, facts) : null,
+    game.description ? h("p", null, game.description) : null,
+    h("a", { class: "btn small", href: game.store_url, target: "_blank", rel: "noopener noreferrer" }, "Открыть в Steam"),
+  );
+  return out.filter(Boolean);
 }
 
 function openListDialog(list, done) {
@@ -712,6 +838,9 @@ async function listView(id) {
         h("h3", { class: "wish-title" }, w.title),
         price ? h("div", { class: "wish-price" }, price) : null,
         w.note ? h("p", { class: "wish-note" }, w.note) : null,
+        w.source === "steam"
+          ? h("button", { class: "btn small", type: "button", onclick: () => openGameDialog(w) }, "Скриншоты и трейлер")
+          : null,
         safeHttp(w.url)
           ? h("a", { class: "btn small", href: w.url, target: "_blank", rel: "noopener noreferrer nofollow" }, "Открыть: " + hostOf(w.url))
           : null,

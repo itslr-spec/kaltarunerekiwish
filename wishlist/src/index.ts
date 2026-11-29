@@ -485,6 +485,7 @@ const needLogin = async (c: Ctx, next: Next) => {
 };
 for (const path of [
   "/api/wishlists", "/api/wishlists/*", "/api/wishes/*", "/api/people", "/api/people/*", "/api/feed",
+  "/api/lookup", "/api/games/*",
 ]) {
   app.use(path, needLogin);
 }
@@ -520,6 +521,8 @@ type WishInput = {
   priority: number;
   note: string | null;
   image_url: string | null;
+  source: string | null;
+  source_id: string | null;
 };
 
 function parseWish(b: Record<string, unknown>): { error: string } | { data: WishInput } {
@@ -543,7 +546,15 @@ function parseWish(b: Record<string, unknown>): { error: string } | { data: Wish
   const priority = Number(b.priority);
   if (!Number.isInteger(priority) || priority < 1 || priority > 3) return { error: "Неверный приоритет." };
   const note = str(b.note).trim().slice(0, 500) || null;
-  return { data: { title, url: url.value, price, currency, priority, note, image_url: image.value } };
+  const source = str(b.source) === "steam" ? "steam" : null;
+  const sourceId = source ? str(b.source_id) : "";
+  if (source && !/^\d{1,10}$/.test(sourceId)) return { error: "Неверные данные игры." };
+  return {
+    data: {
+      title, url: url.value, price, currency, priority, note, image_url: image.value,
+      source, source_id: source ? sourceId : null,
+    },
+  };
 }
 
 // Список, который текущий человек вправе видеть: свой или открытый для всех. Иначе null (как будто его нет).
@@ -629,7 +640,7 @@ app.get("/api/wishlists/:id", async (c) => {
   const list = await getVisibleList(c, id);
   if (!list) return c.json({ error: "Список не найден." }, 404);
   const { results } = await c.env.DB.prepare(
-    `SELECT id, title, url, price, currency, priority, note, image_url, received, created_at
+    `SELECT id, title, url, price, currency, priority, note, image_url, source, source_id, received, created_at
        FROM wishes WHERE wishlist_id = ? ORDER BY id DESC`,
   )
     .bind(id)
@@ -674,10 +685,10 @@ app.post("/api/wishlists/:id/wishes", async (c) => {
   if (count && count.n >= MAX_WISHES) return c.json({ error: `В списке не больше ${MAX_WISHES} желаний.` }, 400);
   const w = parsed.data;
   const r = await c.env.DB.prepare(
-    `INSERT INTO wishes (wishlist_id, title, url, price, currency, priority, note, image_url, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO wishes (wishlist_id, title, url, price, currency, priority, note, image_url, source, source_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, w.title, w.url, w.price, w.currency, w.priority, w.note, w.image_url, Date.now())
+    .bind(id, w.title, w.url, w.price, w.currency, w.priority, w.note, w.image_url, w.source, w.source_id, Date.now())
     .run();
   return c.json({ id: Number(r.meta.last_row_id) });
 });
@@ -689,10 +700,11 @@ app.put("/api/wishes/:id", async (c) => {
   if ("error" in parsed) return c.json({ error: parsed.error }, 400);
   const w = parsed.data;
   await c.env.DB.prepare(
-    `UPDATE wishes SET title = ?, url = ?, price = ?, currency = ?, priority = ?, note = ?, image_url = ?
+    `UPDATE wishes SET title = ?, url = ?, price = ?, currency = ?, priority = ?, note = ?, image_url = ?,
+                       source = ?, source_id = ?
       WHERE id = ?`,
   )
-    .bind(w.title, w.url, w.price, w.currency, w.priority, w.note, w.image_url, id)
+    .bind(w.title, w.url, w.price, w.currency, w.priority, w.note, w.image_url, w.source, w.source_id, id)
     .run();
   return c.json({ ok: true });
 });
@@ -757,6 +769,362 @@ app.get("/api/feed", async (c) => {
     .bind(me.id)
     .all();
   return c.json({ items: results });
+});
+
+// ---------- Автозаполнение: Steam и превью ссылок ----------
+
+const UA = "Mozilla/5.0 (compatible; WishlistBot/1.0)";
+const STEAM_TTL_MS = 24 * 3600 * 1000;
+const CURRENCY_SYMBOLS: Record<string, string> = { RUB: "₽", USD: "$", EUR: "€" };
+
+type SteamGame = {
+  appid: number;
+  name: string;
+  description: string;
+  header_image: string | null;
+  screenshots: { thumb: string; full: string }[];
+  movies: { name: string; thumb: string | null; url: string }[];
+  price: { value: number; currency: string; initial: number; discount: number } | null;
+  is_free: boolean;
+  release_date: string | null;
+  genres: string[];
+  store_url: string;
+};
+
+function codePoint(n: number): string {
+  return Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "";
+}
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => codePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_m, d: string) => codePoint(Number(d)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&");
+}
+
+// Картинки и видео из ответа Steam принимаем только с адресов самого Steam и только по https.
+function safeAsset(v: unknown): string | null {
+  if (typeof v !== "string" || !v) return null;
+  try {
+    const u = new URL(v.replace(/^http:\/\//i, "https://"));
+    const ok =
+      u.protocol === "https:" &&
+      ["steamstatic.com", "akamaihd.net", "steampowered.com"].some(
+        (d) => u.hostname === d || u.hostname.endsWith("." + d),
+      );
+    return ok ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function steamAppId(u: URL): number | null {
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (u.hostname !== "store.steampowered.com") return null;
+  const m = /^\/app\/(\d{1,10})(?:\/|$)/.exec(u.pathname);
+  return m ? Number(m[1]) : null;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function normalizeSteam(appid: number, d: any): SteamGame {
+  const shots: any[] = Array.isArray(d.screenshots) ? d.screenshots : [];
+  const movies: any[] = Array.isArray(d.movies) ? d.movies : [];
+  const po = d.price_overview;
+  const sym = po ? CURRENCY_SYMBOLS[String(po.currency)] : undefined;
+  return {
+    appid,
+    name: String(d.name ?? "").slice(0, 120),
+    description: decodeEntities(String(d.short_description ?? "").replace(/<[^>]*>/g, "")).trim().slice(0, 600),
+    header_image: safeAsset(d.header_image),
+    screenshots: shots
+      .map((x) => {
+        const full = safeAsset(x?.path_full);
+        return { thumb: safeAsset(x?.path_thumbnail) ?? full, full };
+      })
+      .filter((x): x is { thumb: string; full: string } => !!x.full && !!x.thumb)
+      .slice(0, 20),
+    movies: movies
+      .map((m) => ({
+        name: decodeEntities(String(m?.name ?? "Трейлер")).slice(0, 80),
+        thumb: safeAsset(m?.thumbnail),
+        url: safeAsset(m?.mp4?.["480"] ?? m?.mp4?.max),
+      }))
+      .filter((m): m is { name: string; thumb: string | null; url: string } => !!m.url)
+      .slice(0, 4),
+    price:
+      po && sym
+        ? {
+            value: Number(po.final) / 100,
+            currency: sym,
+            initial: Number(po.initial) / 100,
+            discount: Number(po.discount_percent) || 0,
+          }
+        : null,
+    is_free: !!d.is_free,
+    release_date: d.release_date?.date ? String(d.release_date.date).slice(0, 40) : null,
+    genres: (Array.isArray(d.genres) ? d.genres : []).map((g: any) => String(g?.description ?? "")).filter(Boolean).slice(0, 5),
+    store_url: `https://store.steampowered.com/app/${appid}/`,
+  };
+}
+
+// Данные игры из Steam с кэшем на сутки. Если Steam не отвечает, отдаём старый кэш.
+async function steamApp(db: D1Database, appid: number): Promise<SteamGame | null> {
+  const id = String(appid);
+  const cached = await db
+    .prepare("SELECT json, fetched_at FROM game_cache WHERE source = 'steam' AND source_id = ?")
+    .bind(id)
+    .first<{ json: string; fetched_at: number }>();
+  const fromCache = (): SteamGame | null => {
+    if (!cached) return null;
+    try {
+      return JSON.parse(cached.json) as SteamGame;
+    } catch {
+      return null;
+    }
+  };
+  if (cached && Date.now() - cached.fetched_at < STEAM_TTL_MS) {
+    const hit = fromCache();
+    if (hit) return hit;
+  }
+  try {
+    // Сначала российский магазин (цены в рублях); если игры там нет, американский (цены в долларах).
+    for (const region of ["cc=ru&l=russian", "cc=us&l=english"]) {
+      const res = await fetch(`https://store.steampowered.com/api/appdetails?appids=${id}&${region}`, {
+        headers: { "User-Agent": UA },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) throw new Error("steam " + res.status);
+      const body: any = await res.json();
+      const entry = body?.[id];
+      if (entry?.success && entry.data) {
+        const game = normalizeSteam(appid, entry.data);
+        await db
+          .prepare("INSERT OR REPLACE INTO game_cache (source, source_id, json, fetched_at) VALUES ('steam', ?, ?, ?)")
+          .bind(id, JSON.stringify(game), Date.now())
+          .run();
+        return game;
+      }
+    }
+    return null;
+  } catch {
+    return fromCache();
+  }
+}
+
+async function steamSearch(term: string) {
+  try {
+    const res = await fetch(
+      `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(term)}&l=russian&cc=ru`,
+      { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(8000) },
+    );
+    if (!res.ok) return [];
+    const body: any = await res.json();
+    const items: any[] = Array.isArray(body?.items) ? body.items : [];
+    return items
+      .filter((i) => i && i.type === "app" && Number.isInteger(i.id))
+      .slice(0, 6)
+      .map((i) => {
+        const sym = i.price ? CURRENCY_SYMBOLS[String(i.price.currency)] : undefined;
+        return {
+          id: i.id as number,
+          title: String(i.name ?? "").slice(0, 120),
+          image_url: safeAsset(i.tiny_image),
+          price: i.price && sym ? Number(i.price.final) / 100 : null,
+          currency: sym ?? null,
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+// Для превью чужих страниц: только публичные https-адреса, без IP и служебных имён.
+function isPublicHttpsUrl(u: URL): boolean {
+  if (u.protocol !== "https:") return false;
+  if (u.port && u.port !== "443") return false;
+  const host = u.hostname.toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+    return false;
+  }
+  if (/^[\d.]+$/.test(host) || host.includes(":") || host.startsWith("[")) return false;
+  return host.includes(".");
+}
+
+async function readLimited(res: Response, max: number, contentType: string): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (total < max) {
+    const { done, value } = await reader.read();
+    if (done || !value) break;
+    chunks.push(value);
+    total += value.length;
+  }
+  await reader.cancel().catch(() => undefined);
+  const all = new Uint8Array(total);
+  let offset = 0;
+  for (const ch of chunks) {
+    all.set(ch, offset);
+    offset += ch.length;
+  }
+  const charset = /charset=([\w-]+)/i.exec(contentType)?.[1] ?? "utf-8";
+  try {
+    return new TextDecoder(charset, { fatal: false }).decode(all);
+  } catch {
+    return new TextDecoder("utf-8", { fatal: false }).decode(all);
+  }
+}
+
+type PageItem = {
+  title: string;
+  url: string;
+  image_url: string | null;
+  price: number | null;
+  currency: string | null;
+  source: null;
+  source_id: null;
+};
+
+function parseMeta(html: string, base: URL): PageItem | null {
+  const meta: Record<string, string> = {};
+  for (const tag of html.match(/<meta\s[^>]*>/gi) ?? []) {
+    const attrs: Record<string, string> = {};
+    for (const m of tag.matchAll(/([a-zA-Z:_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+      attrs[m[1].toLowerCase()] = m[2] ?? m[3] ?? "";
+    }
+    const key = (attrs["property"] ?? attrs["name"] ?? "").toLowerCase();
+    if (key && attrs["content"] !== undefined && !(key in meta)) meta[key] = decodeEntities(attrs["content"]);
+  }
+  const titleTag = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  const title = (meta["og:title"] ?? meta["twitter:title"] ?? (titleTag ? decodeEntities(titleTag[1]) : ""))
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  if (!title) return null;
+
+  let image: string | null = null;
+  const rawImage = meta["og:image:secure_url"] ?? meta["og:image"] ?? meta["twitter:image"];
+  if (rawImage) {
+    try {
+      const iu = new URL(rawImage, base);
+      if (iu.protocol === "https:" && iu.toString().length <= 2000) image = iu.toString();
+    } catch {
+      /* некорректная ссылка на картинку */
+    }
+  }
+
+  const amount = meta["product:price:amount"] ?? meta["og:price:amount"];
+  const cur = (meta["product:price:currency"] ?? meta["og:price:currency"] ?? "").toUpperCase();
+  const sym = cur === "RUR" ? "₽" : CURRENCY_SYMBOLS[cur];
+  let price: number | null = null;
+  if (amount && sym) {
+    const n = Number(amount.replace(/\s/g, "").replace(",", "."));
+    if (Number.isFinite(n) && n >= 0 && n <= 10_000_000) price = Math.round(n * 100) / 100;
+  }
+  return {
+    title,
+    url: base.toString(),
+    image_url: image,
+    price,
+    currency: price !== null ? (sym ?? null) : null,
+    source: null,
+    source_id: null,
+  };
+}
+
+async function pagePreview(start: URL): Promise<PageItem | null> {
+  let url = start;
+  for (let hop = 0; hop < 4; hop++) {
+    if (!isPublicHttpsUrl(url)) return null;
+    let res: Response;
+    try {
+      res = await fetch(url.toString(), {
+        redirect: "manual",
+        headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml", "Accept-Language": "ru,en;q=0.8" },
+        signal: AbortSignal.timeout(6000),
+      });
+    } catch {
+      return null;
+    }
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc) return null;
+      try {
+        url = new URL(loc, url);
+      } catch {
+        return null;
+      }
+      continue;
+    }
+    if (!res.ok) return null;
+    const type = res.headers.get("content-type") ?? "";
+    if (!/text\/html|application\/xhtml/i.test(type)) return null;
+    return parseMeta(await readLimited(res, 300_000, type), url);
+  }
+  return null;
+}
+
+// Автозаполнение: на входе ссылка или название игры.
+app.post("/api/lookup", async (c) => {
+  const b = await readBody(c);
+  const query = str(b.query).trim();
+  if (!query || query.length > 300) return c.json({ error: "Введи ссылку или название игры." }, 400);
+
+  if (/^https?:\/\//i.test(query)) {
+    let u: URL;
+    try {
+      u = new URL(query);
+    } catch {
+      return c.json({ error: "Ссылка выглядит неверно." }, 400);
+    }
+    const appid = steamAppId(u);
+    if (appid) {
+      const game = await steamApp(c.env.DB, appid);
+      if (!game) return c.json({ found: false, message: "Игра не найдена в Steam, либо Steam не ответил. Заполни поля вручную." });
+      return c.json({
+        found: true,
+        item: {
+          title: game.name,
+          url: game.store_url,
+          image_url: game.header_image,
+          price: game.price ? game.price.value : game.is_free ? 0 : null,
+          currency: game.price ? game.price.currency : null,
+          source: "steam",
+          source_id: String(appid),
+        },
+      });
+    }
+    const page = await pagePreview(u);
+    if (!page) {
+      return c.json({ found: false, message: "Не удалось прочитать страницу (многие магазины это запрещают). Заполни поля вручную." });
+    }
+    return c.json({ found: true, item: page });
+  }
+
+  return c.json({ candidates: await steamSearch(query) });
+});
+
+// Подробности игры для окна со скриншотами и трейлером.
+// Отдаём только игры, которые есть в доступных человеку списках, чтобы это не было открытым прокси к Steam.
+app.get("/api/games/steam/:appid", async (c) => {
+  const me = c.get("user")!;
+  const appid = Number(c.req.param("appid"));
+  if (!Number.isInteger(appid) || appid <= 0) return c.json({ error: "Игра не найдена." }, 404);
+  const used = await c.env.DB.prepare(
+    `SELECT 1 AS x FROM wishes w JOIN wishlists l ON l.id = w.wishlist_id
+      WHERE w.source = 'steam' AND w.source_id = ? AND (l.visibility = 'members' OR l.owner_id = ?) LIMIT 1`,
+  )
+    .bind(String(appid), me.id)
+    .first();
+  if (!used) return c.json({ error: "Игра не найдена." }, 404);
+  const game = await steamApp(c.env.DB, appid);
+  if (!game) return c.json({ error: "Steam сейчас не отвечает. Попробуй позже." }, 502);
+  return c.json({ game });
 });
 
 // ---------- Администратор ----------

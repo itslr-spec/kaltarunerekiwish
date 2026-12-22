@@ -350,3 +350,8 @@ dialog.modal.wide { width: min(780px, 96vw); }
 
 /* ---------- Закладка ---------- */
 a.bookmarklet { text-decoration: none; cursor: grab; }
+
+/* ---------- Подарки ---------- */
+.gift { width: 100%; margin-top: .25rem; padding-top: .6rem; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: .4rem; }
+.gift-text { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.gift-people { margin: 0; font-size: .9rem; overflow-wrap: anywhere; }

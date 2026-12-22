@@ -485,7 +485,7 @@ const needLogin = async (c: Ctx, next: Next) => {
 };
 for (const path of [
   "/api/wishlists", "/api/wishlists/*", "/api/wishes/*", "/api/people", "/api/people/*", "/api/feed",
-  "/api/lookup", "/api/games/*",
+  "/api/lookup", "/api/games/*", "/api/gifts",
 ]) {
   app.use(path, needLogin);
 }
@@ -603,6 +603,184 @@ const COUNTS_SQL = `
   (SELECT COUNT(*) FROM wishes x WHERE x.wishlist_id = w.id) AS total,
   (SELECT COUNT(*) FROM wishes x WHERE x.wishlist_id = w.id AND x.received = 0) AS active`;
 
+// ---------- Подарки: брони и складчины ----------
+
+type GiftPerson = { user_id: number; username: string; amount: number | null; mine: boolean };
+type Gift = {
+  mode: string;
+  by: { id: number; username: string };
+  mine: boolean; // бронь или складчину начал текущий человек
+  joined: boolean; // текущий человек участвует в складчине
+  participants: GiftPerson[];
+};
+
+// Брони и складчины списка в виде карты «номер желания -> подарок». Только для гостей списка, не для владельца.
+async function giftsForList(db: D1Database, listId: number, meId: number): Promise<Map<number, Gift>> {
+  const reservations = await db
+    .prepare(
+      `SELECT r.wish_id, r.mode, r.user_id, u.username
+         FROM reservations r JOIN users u ON u.id = r.user_id
+        WHERE u.disabled = 0 AND r.wish_id IN (SELECT id FROM wishes WHERE wishlist_id = ?)`,
+    )
+    .bind(listId)
+    .all<{ wish_id: number; mode: string; user_id: number; username: string }>();
+  const contributions = await db
+    .prepare(
+      `SELECT c.wish_id, c.user_id, c.amount, u.username
+         FROM contributions c JOIN users u ON u.id = c.user_id
+        WHERE u.disabled = 0 AND c.wish_id IN (SELECT id FROM wishes WHERE wishlist_id = ?)
+        ORDER BY c.created_at`,
+    )
+    .bind(listId)
+    .all<{ wish_id: number; user_id: number; amount: number | null; username: string }>();
+
+  const map = new Map<number, Gift>();
+  for (const r of reservations.results) {
+    map.set(r.wish_id, {
+      mode: r.mode,
+      by: { id: r.user_id, username: r.username },
+      mine: r.user_id === meId,
+      joined: false,
+      participants: [],
+    });
+  }
+  for (const c of contributions.results) {
+    const gift = map.get(c.wish_id);
+    if (!gift || gift.mode !== "group") continue;
+    gift.participants.push({ user_id: c.user_id, username: c.username, amount: c.amount, mine: c.user_id === meId });
+    if (c.user_id === meId) gift.joined = true;
+  }
+  return map;
+}
+
+// Желание, на которое можно оформить подарок: из открытого списка. Для закрытых списков брони нет.
+async function giftableWish(
+  c: Ctx,
+  id: number,
+): Promise<{ id: number; owner_id: number; received: number } | null> {
+  const row = await c.env.DB.prepare(
+    `SELECT w.id, w.received, l.owner_id, l.visibility
+       FROM wishes w
+       JOIN wishlists l ON l.id = w.wishlist_id
+       JOIN users u ON u.id = l.owner_id
+      WHERE w.id = ? AND u.disabled = 0`,
+  )
+    .bind(id)
+    .first<{ id: number; received: number; owner_id: number; visibility: string }>();
+  return row && row.visibility === "members" ? row : null;
+}
+
+// Сумма вклада: пусто = не указана (null), неверное значение = undefined.
+function parseAmount(v: unknown): number | null | undefined {
+  const raw = (typeof v === "number" ? String(v) : str(v)).replace(/\s/g, "").replace(",", ".");
+  if (raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 10_000_000) return undefined;
+  return Math.round(n * 100) / 100;
+}
+
+app.post("/api/wishes/:id/reserve", async (c) => {
+  const me = c.get("user")!;
+  const id = Number(c.req.param("id"));
+  const wish = await giftableWish(c, id);
+  if (!wish) return c.json({ error: "Желание не найдено." }, 404);
+  if (wish.owner_id === me.id) return c.json({ error: "Свои желания дарить себе нельзя." }, 403);
+  if (wish.received) return c.json({ error: "Это желание уже исполнено." }, 400);
+  const b = await readBody(c);
+  const mode = b.mode === "group" ? "group" : "solo";
+  let amount: number | null = null;
+  if (mode === "group") {
+    const parsed = parseAmount(b.amount);
+    if (parsed === undefined) return c.json({ error: "Сумма указана неверно." }, 400);
+    amount = parsed;
+  }
+  try {
+    await c.env.DB.prepare("INSERT INTO reservations (wish_id, user_id, mode, created_at) VALUES (?, ?, ?, ?)")
+      .bind(id, me.id, mode, Date.now())
+      .run();
+  } catch {
+    return c.json({ error: "Это желание уже кто-то взял. Обнови страницу." }, 409);
+  }
+  if (mode === "group") {
+    await c.env.DB.prepare("INSERT INTO contributions (wish_id, user_id, amount, created_at) VALUES (?, ?, ?, ?)")
+      .bind(id, me.id, amount, Date.now())
+      .run();
+  }
+  return c.json({ ok: true });
+});
+
+// Отменить свою бронь или закрыть свою складчину (участники складчины при этом освобождаются).
+app.delete("/api/wishes/:id/reserve", async (c) => {
+  const me = c.get("user")!;
+  const id = Number(c.req.param("id"));
+  const r = await c.env.DB.prepare("DELETE FROM reservations WHERE wish_id = ? AND user_id = ?")
+    .bind(id, me.id)
+    .run();
+  if (r.meta.changes !== 1) return c.json({ error: "Бронь не найдена." }, 404);
+  await c.env.DB.prepare("DELETE FROM contributions WHERE wish_id = ?").bind(id).run();
+  return c.json({ ok: true });
+});
+
+// Присоединиться к складчине или поменять свою сумму.
+app.post("/api/wishes/:id/contribute", async (c) => {
+  const me = c.get("user")!;
+  const id = Number(c.req.param("id"));
+  const wish = await giftableWish(c, id);
+  if (!wish) return c.json({ error: "Желание не найдено." }, 404);
+  if (wish.owner_id === me.id) return c.json({ error: "Свои желания дарить себе нельзя." }, 403);
+  if (wish.received) return c.json({ error: "Это желание уже исполнено." }, 400);
+  const res = await c.env.DB.prepare("SELECT mode FROM reservations WHERE wish_id = ?")
+    .bind(id)
+    .first<{ mode: string }>();
+  if (!res || res.mode !== "group") return c.json({ error: "Складчины для этого желания нет." }, 404);
+  const amount = parseAmount((await readBody(c)).amount);
+  if (amount === undefined) return c.json({ error: "Сумма указана неверно." }, 400);
+  await c.env.DB.prepare(
+    `INSERT INTO contributions (wish_id, user_id, amount, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(wish_id, user_id) DO UPDATE SET amount = excluded.amount`,
+  )
+    .bind(id, me.id, amount, Date.now())
+    .run();
+  return c.json({ ok: true });
+});
+
+// Выйти из складчины. Тот, кто её начал, выйти не может: он её закрывает.
+app.delete("/api/wishes/:id/contribute", async (c) => {
+  const me = c.get("user")!;
+  const id = Number(c.req.param("id"));
+  const res = await c.env.DB.prepare("SELECT user_id FROM reservations WHERE wish_id = ?")
+    .bind(id)
+    .first<{ user_id: number }>();
+  if (res && res.user_id === me.id) {
+    return c.json({ error: "Ты начал(а) складчину, её можно только закрыть." }, 400);
+  }
+  const r = await c.env.DB.prepare("DELETE FROM contributions WHERE wish_id = ? AND user_id = ?")
+    .bind(id, me.id)
+    .run();
+  return r.meta.changes === 1 ? c.json({ ok: true }) : c.json({ error: "Ты не участвуешь в этой складчине." }, 404);
+});
+
+// Страница «Я дарю»: только то, что относится к самому человеку.
+app.get("/api/gifts", async (c) => {
+  const me = c.get("user")!;
+  const { results } = await c.env.DB.prepare(
+    `SELECT w.id AS wish_id, w.title, w.image_url, w.price, w.currency, w.received, w.wishlist_id,
+            l.title AS list_title, u.id AS owner_id, u.username AS owner_name,
+            r.mode, (r.user_id = ?) AS organizer, c.amount
+       FROM wishes w
+       JOIN wishlists l ON l.id = w.wishlist_id
+       JOIN users u ON u.id = l.owner_id
+       JOIN reservations r ON r.wish_id = w.id
+       LEFT JOIN contributions c ON c.wish_id = w.id AND c.user_id = ?
+      WHERE (r.user_id = ? OR c.user_id IS NOT NULL)
+        AND u.disabled = 0 AND l.visibility = 'members'
+      ORDER BY u.username_lower, w.id DESC`,
+  )
+    .bind(me.id, me.id, me.id)
+    .all();
+  return c.json({ gifts: results });
+});
+
 // Мои списки
 app.get("/api/wishlists", async (c) => {
   const user = c.get("user")!;
@@ -645,7 +823,14 @@ app.get("/api/wishlists/:id", async (c) => {
   )
     .bind(id)
     .all();
-  return c.json({ list: { ...list, mine: list.owner_id === user.id }, wishes: results });
+  const mine = list.owner_id === user.id;
+  if (mine) {
+    // Сюрприз: владелец видит только свои желания, без броней и складчин.
+    return c.json({ list: { ...list, mine }, wishes: results });
+  }
+  const gifts = await giftsForList(c.env.DB, id, user.id);
+  const wishes = results.map((w) => ({ ...w, gift: gifts.get(Number(w.id)) ?? null }));
+  return c.json({ list: { ...list, mine }, wishes });
 });
 
 app.patch("/api/wishlists/:id", async (c) => {

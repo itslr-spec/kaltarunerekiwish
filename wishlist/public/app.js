@@ -275,6 +275,7 @@ function shell(content, current) {
     link("#/", "Главная", "home"),
     link("#/lists", "Мои списки", "lists"),
     link("#/people", "Друзья", "people"),
+    link("#/gifts", "Я дарю", "gifts"),
     link("#/settings", "Настройки", "settings"),
     state.user && state.user.role === "admin" ? link("#/admin", "Админка", "admin") : null,
     h("button", {
@@ -865,6 +866,7 @@ async function listView(id) {
           h("button", { class: "btn small", type: "button", onclick: toggle }, w.received ? "Вернуть в список" : "Получил(а)"),
           h("button", { class: "btn small danger", type: "button", onclick: remove }, "Удалить"),
         ) : null,
+        mine ? null : giftBlock(w),
       ),
     );
   }
@@ -938,6 +940,122 @@ async function userView(id) {
       ? h("div", { class: "card" }, h("p", { class: "muted" }, "У этого человека пока нет открытых списков."))
       : h("div", { class: "lists" }, lists.map((l) => listCard(l, false))),
   ), "people");
+}
+
+// ---------- Подарки: «Я подарю это» и складчина ----------
+// Эти данные приходят только гостям списка. Владельцу сервер их не отдаёт, так что сюрприз сохраняется.
+
+const money = (n, cur) => Number(n).toLocaleString("ru-RU") + " " + cur;
+
+// Окно с необязательной суммой (для начала складчины и для вклада).
+function openAmountDialog(w, heading, submitLabel, action) {
+  openModal((dlg) => {
+    const amount = h("input", { type: "text", id: "am", inputmode: "decimal", placeholder: "Например: 1000" });
+    const error = h("p", { class: "error", role: "alert" });
+    const button = h("button", { class: "btn primary", type: "submit" }, submitLabel);
+    return h("form", { onsubmit: submitHandler(error, button, async () => {
+        await action(amount.value);
+        dlg.close();
+        render();
+      }) },
+      h("h2", null, heading),
+      h("p", { class: "muted" }, w.title + (w.price !== null ? " · " + money(w.price, w.currency) : "")),
+      h("div", { class: "field" },
+        h("label", { for: "am" }, "Сколько готов вложить, " + w.currency + " (необязательно)"),
+        amount,
+        h("span", { class: "muted" }, "Сумму увидят другие участники, но не тот, кому дарим")),
+      h("div", { class: "row" }, button,
+        h("button", { class: "btn", type: "button", onclick: () => dlg.close() }, "Отмена")),
+      error,
+    );
+  });
+}
+
+function giftBlock(w) {
+  if (w.received) return null;
+  const g = w.gift;
+  const act = (fn, confirmText) => async () => {
+    if (confirmText && !confirm(confirmText)) return;
+    try { await fn(); render(); } catch (err) { toast(err.message); }
+  };
+  const btn = (label, onclick, cls) => h("button", { class: "btn small" + (cls ? " " + cls : ""), type: "button", onclick }, label);
+
+  // Свободно
+  if (!g) {
+    return h("div", { class: "gift" }, h("div", { class: "row" },
+      btn("Я подарю это", act(() => api("POST", `/api/wishes/${w.id}/reserve`, { mode: "solo" })), "primary"),
+      btn("Собрать складчину", () => openAmountDialog(w, "Собрать складчину", "Начать",
+        (amount) => api("POST", `/api/wishes/${w.id}/reserve`, { mode: "group", amount }))),
+    ));
+  }
+
+  // Один человек дарит сам
+  if (g.mode === "solo") {
+    return h("div", { class: "gift" },
+      h("p", { class: "gift-text" }, g.mine ? "🎁 Ты это подаришь" : "🎁 Это подарит " + g.by.username),
+      g.mine ? btn("Отменить", act(() => api("DELETE", `/api/wishes/${w.id}/reserve`), "Отказаться от подарка?")) : null,
+    );
+  }
+
+  // Складчина
+  const total = g.participants.reduce((sum, p) => sum + (p.amount || 0), 0);
+  const progress = w.price !== null
+    ? (total > 0 ? `собрано ${money(total, w.currency)} из ${money(w.price, w.currency)}` : `нужно ${money(w.price, w.currency)}`)
+    : (total > 0 ? `собрано ${money(total, w.currency)}` : "");
+  const people = g.participants.map((p) =>
+    (p.mine ? "ты" : p.username) + (p.amount !== null ? " — " + money(p.amount, w.currency) : ""));
+  const actions = [];
+  if (g.mine) {
+    actions.push(btn("Закрыть складчину", act(() => api("DELETE", `/api/wishes/${w.id}/reserve`),
+      "Закрыть складчину? Участники освободятся, желание снова будет свободным.")));
+    actions.push(btn("Изменить сумму", () => openAmountDialog(w, "Твой вклад", "Сохранить",
+      (amount) => api("POST", `/api/wishes/${w.id}/contribute`, { amount }))));
+  } else if (g.joined) {
+    actions.push(btn("Изменить сумму", () => openAmountDialog(w, "Твой вклад", "Сохранить",
+      (amount) => api("POST", `/api/wishes/${w.id}/contribute`, { amount }))));
+    actions.push(btn("Выйти", act(() => api("DELETE", `/api/wishes/${w.id}/contribute`), "Выйти из складчины?")));
+  } else {
+    actions.push(btn("Присоединиться", () => openAmountDialog(w, "Присоединиться к складчине", "Вступить",
+      (amount) => api("POST", `/api/wishes/${w.id}/contribute`, { amount })), "primary"));
+  }
+  return h("div", { class: "gift" },
+    h("p", { class: "gift-text" }, `🎁 Складчина от ${g.mine ? "тебя" : g.by.username}` + (progress ? ": " + progress : "")),
+    people.length ? h("p", { class: "muted gift-people" }, "Участвуют: " + people.join(", ")) : null,
+    h("div", { class: "row" }, actions),
+  );
+}
+
+async function giftsView() {
+  const { gifts } = await api("GET", "/api/gifts");
+  const byOwner = new Map();
+  for (const g of gifts) {
+    if (!byOwner.has(g.owner_name)) byOwner.set(g.owner_name, []);
+    byOwner.get(g.owner_name).push(g);
+  }
+  const sections = [...byOwner.entries()].map(([owner, items]) => h("section", { class: "card" },
+    h("h2", null, "Для " + owner),
+    h("div", { class: "feed" }, items.map((g) => {
+      let status;
+      if (g.received) status = "Уже исполнено";
+      else if (g.mode === "solo") status = "Дарю сам(а)";
+      else status = (g.organizer ? "Моя складчина" : "Участвую в складчине")
+        + (g.amount !== null ? " · " + money(g.amount, g.currency) : "");
+      return h("a", { class: "feed-item", href: `#/list/${g.wishlist_id}` },
+        wishImage(g.image_url, "feed-img"),
+        h("span", { class: "feed-text" },
+          h("strong", null, g.title),
+          h("span", { class: "muted" }, status),
+          g.price !== null ? h("span", { class: "muted" }, money(g.price, g.currency)) : null,
+        ),
+      );
+    })),
+  ));
+  return shell(h("div", null,
+    h("h1", null, "Я дарю"),
+    h("p", { class: "muted" }, "Здесь видно только тебе: что ты взял(а) и в каких складчинах участвуешь."),
+    sections.length ? sections : h("div", { class: "card" },
+      h("p", { class: "muted" }, "Пока ничего. Загляни в списки друзей и нажми «Я подарю это» у нужного желания.")),
+  ), "gifts");
 }
 
 // ---------- Закладка для магазинов ----------
@@ -1211,6 +1329,7 @@ async function render() {
     else if (hash.startsWith("#/add")) mount(await addView(hash));
     else if (hash.startsWith("#/list/")) mount(await listView(Number(hash.slice("#/list/".length))));
     else if (hash === "#/people") mount(await peopleView());
+    else if (hash === "#/gifts") mount(await giftsView());
     else if (hash.startsWith("#/user/")) mount(await userView(Number(hash.slice("#/user/".length))));
     else if (hash === "#/admin") mount(await adminView());
     else mount(await homeView());

@@ -25,8 +25,8 @@
 .gift-art b { position: absolute; top: -16px; bottom: 0; left: 42%; width: 16%; background: #ffd166; }
 .gift-art.big { zoom: 1.7; }
 .gift-art.mini { zoom: .34; margin: 16px 0 0; }
-.shake { animation: hop 2.4s ease-in-out infinite; }
-@keyframes hop { 0%, 55%, 100% { transform: none; } 62% { transform: rotate(-7deg); } 69% { transform: rotate(7deg); } 76% { transform: translate(-8px, -16px) rotate(-5deg); } 86% { transform: translate(6px, 0) rotate(3deg); } }
+.shake { animation: hop 3.6s ease-in-out infinite; }
+@keyframes hop { 0%, 100% { transform: none; } 25% { transform: translateY(-3px) rotate(-2deg); } 75% { transform: translateY(-3px) rotate(2deg); } }
 #decor { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 10; }
 #decor span { position: absolute; top: -2rem; opacity: .7; animation: fall 14s linear infinite; }
 @keyframes fall { to { transform: translateY(105vh) rotate(360deg); } }
@@ -37,3 +37,10 @@
 @keyframes blink { to { opacity: .35; } }
 @media (max-width: 700px) { .topbar { display: flex; flex-wrap: wrap; justify-content: center; } }
 @media (prefers-reduced-motion: reduce) { .shake, #decor * { animation: none; } }
+.modal { padding: 1.75rem 1.5rem; }
+.modal .gift-art { margin-top: 3rem; }
+.modal .gift-art.mini { margin-top: 0; }
+.gift-art i::before, .gift-art i::after { content: ""; position: absolute; bottom: 100%; width: 34px; height: 20px; border: 8px solid #ffd166; }
+.gift-art i::before { right: 50%; border-radius: 50% 50% 8px 50%; transform-origin: bottom right; transform: rotate(14deg); }
+.gift-art i::after { left: 50%; border-radius: 50% 50% 50% 8px; transform-origin: bottom left; transform: rotate(-14deg); }
+.dock .gift-art { margin-top: 26px; }

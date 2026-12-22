@@ -478,6 +478,67 @@ const CURRENCIES = ["₽", "$", "€"];
 const MAX_LISTS = 20;
 const MAX_WISHES = 200;
 
+// ---------- Подарки-коды и праздничное оформление ----------
+
+const DECORS = ["off", "newyear", "halloween", "valentine", "march8", "nauryz"];
+app.use("/api/extras", needLoginExtras);
+app.use("/api/extras/*", needLoginExtras);
+async function needLoginExtras(c: Ctx, next: Next) {
+  if (!c.get("user")) return c.json({ error: "Нужно войти." }, 401);
+  await next();
+}
+
+app.get("/api/extras", async (c) => {
+  const me = c.get("user")!.id;
+  const now = Date.now();
+  const db = c.env.DB;
+  const decor = await db.prepare("SELECT value FROM site_settings WHERE key = 'decor'").first<{ value: string }>();
+  // Код уходит из базы только получателю и только после срока.
+  const incoming = await db.prepare(
+    `SELECT g.id, u.username AS name, g.opens_at, g.seen, CASE WHEN g.opens_at <= ? THEN g.code END AS code
+       FROM code_gifts g JOIN users u ON u.id = g.from_id WHERE g.to_id = ? ORDER BY g.opens_at`,
+  ).bind(now, me).all();
+  const sent = await db.prepare(
+    `SELECT g.id, u.username AS name, g.opens_at FROM code_gifts g JOIN users u ON u.id = g.to_id WHERE g.from_id = ?`,
+  ).bind(me).all();
+  const people = await db.prepare("SELECT id, username FROM users WHERE id != ? AND disabled = 0").bind(me).all();
+  c.header("Cache-Control", "no-store");
+  return c.json({ now, decor: decor?.value ?? "off", incoming: incoming.results, sent: sent.results, people: people.results });
+});
+
+app.post("/api/extras/gifts", async (c) => {
+  const b = await readBody(c);
+  const code = String(b.code ?? "").trim();
+  const date = String(b.date ?? "");
+  const to = Number(b.to);
+  const friend = await c.env.DB.prepare("SELECT id FROM users WHERE id = ? AND disabled = 0").bind(to).first();
+  if (!friend || !validIsoDate(date) || !code || code.length > 100) return c.json({ error: "Проверь друга, дату и код." }, 400);
+  await c.env.DB.prepare("INSERT INTO code_gifts (from_id, to_id, code, opens_at) VALUES (?, ?, ?, ?)")
+    .bind(c.get("user")!.id, to, code, Date.parse(date + "T00:00:00+05:00")).run();
+  return c.json({ ok: true });
+});
+
+app.post("/api/extras/seen", async (c) => {
+  const b = await readBody(c);
+  await c.env.DB.prepare("UPDATE code_gifts SET seen = 1 WHERE id = ? AND to_id = ?").bind(Number(b.id), c.get("user")!.id).run();
+  return c.json({ ok: true });
+});
+
+app.post("/api/extras/delete", async (c) => {
+  const b = await readBody(c);
+  await c.env.DB.prepare("DELETE FROM code_gifts WHERE id = ? AND from_id = ?").bind(Number(b.id), c.get("user")!.id).run();
+  return c.json({ ok: true });
+});
+
+app.post("/api/extras/decor", async (c) => {
+  if (c.get("user")!.role !== "admin") return c.json({ error: "Только для админа." }, 403);
+  const decor = String((await readBody(c)).decor);
+  if (!DECORS.includes(decor)) return c.json({ error: "Нет такого оформления." }, 400);
+  await c.env.DB.prepare("INSERT INTO site_settings (key, value) VALUES ('decor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(decor).run();
+  return c.json({ ok: true });
+});
+
 // Все запросы этого раздела — только для вошедших.
 const needLogin = async (c: Ctx, next: Next) => {
   if (!c.get("user")) return c.json({ error: "Нужно войти." }, 401);

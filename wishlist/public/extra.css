@@ -44,3 +44,8 @@
 .gift-art i::before { right: 50%; border-radius: 50% 50% 8px 50%; transform-origin: bottom right; transform: rotate(14deg); }
 .gift-art i::after { left: 50%; border-radius: 50% 50% 50% 8px; transform-origin: bottom left; transform: rotate(-14deg); }
 .dock .gift-art { margin-top: 26px; }
+dialog.modal.gbox { padding: 2rem 1.75rem; }
+dialog.modal.gbox > h2, dialog.modal.gbox > h3 { margin-top: 0; }
+dialog.modal.gbox .field { display: grid; gap: .35rem; margin-bottom: 1rem; text-align: left; }
+dialog.modal.gbox > .btn { margin: .75rem .25rem 0; }
+dialog.modal.gbox .gift-art { margin-top: 4.75rem; }

@@ -12,7 +12,7 @@ const leftText = (ms) => {
 };
 
 function modal(...kids) {
-  const d = h("dialog", { class: "modal" }, ...kids,
+  const d = h("dialog", { class: "modal gbox" }, ...kids,
     h("button", { class: "btn", type: "button", onclick: () => d.close() }, "Закрыть"));
   d.addEventListener("close", () => d.remove());
   document.body.append(d);

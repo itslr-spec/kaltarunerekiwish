@@ -1,0 +1,47 @@
+/* Дизайн «подарочная лента». Цвета берутся из тем, поэтому все темы работают. */
+:root, [data-theme="dark"] {
+  --bg: #0d1217; --surface: #161e26; --surface-2: #212c36; --border: #2c3a46;
+  --text: #eef4f6; --muted: #9db0bb; --accent: #00d6bd; --accent-ink: #04211d;
+}
+body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+h1, h2, h3 { text-wrap: balance; letter-spacing: -.01em; }
+h1, h2 { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; font-weight: 800; }
+.page { max-width: 68rem; margin-inline: auto; padding: 1.5rem 1rem 7rem; }
+.topbar { padding: .75rem 1rem; align-items: center; gap: .75rem; }
+.topbar nav { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center; }
+.topbar nav a { padding: .5rem .9rem; border-radius: 10px; text-decoration: none; color: var(--muted); }
+.topbar nav a:hover { color: var(--text); background: var(--surface); }
+.topbar nav a[aria-current="page"] { color: var(--accent); background: var(--surface); font-weight: 700; }
+.card { background: var(--surface); border: 0; border-radius: 16px; box-shadow: none; padding: 1.25rem; min-width: 0; overflow-wrap: anywhere; }
+.btn { min-height: 42px; border: 0; border-radius: 10px; background: var(--surface-2); font-weight: 600; touch-action: manipulation; transition: filter .15s, transform .15s; }
+.btn:hover { filter: brightness(1.15); }
+.btn:active { transform: translateY(1px); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); }
+.btn.small { min-height: 34px; }
+input, select, textarea { border-radius: 10px; min-height: 42px; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* Главная: блок, перевязанный лентой */
+.hero { position: relative; overflow: hidden; text-align: left; padding: 3rem clamp(1.25rem, 5vw, 3rem); background: var(--surface); color: var(--text); }
+.hero::before, .hero::after { content: ""; position: absolute; background: var(--accent); }
+.hero::before { top: 0; bottom: 0; right: 16%; width: 30px; }
+.hero::after { left: 0; right: 0; bottom: 26%; height: 30px; opacity: .25; }
+.hero > * { position: relative; z-index: 1; max-width: 70%; }
+.hero > img { display: none; }
+.hero h1 { font-size: clamp(2rem, 6vw, 3.75rem); line-height: 1.05; margin: 0 0 .75rem; overflow-wrap: anywhere; }
+.hero p { font-size: 1.1rem; color: var(--muted); }
+.hero div { justify-content: flex-start; }
+.hero .btn { display: inline-flex; align-items: center; background: var(--surface-2); color: var(--text); }
+.hero .btn.primary { background: var(--accent); color: var(--accent-ink); }
+
+.dialog, dialog { overscroll-behavior: contain; }
+.dock summary { border: 2px solid var(--accent); }
+@media (max-width: 700px) {
+  .topbar .side { justify-self: center; }
+  .hero > * { max-width: 100%; }
+  .hero::before { right: 24px; width: 14px; top: 0; bottom: auto; height: 3rem; }
+}
+/* Подарок качается только первые секунды, не отвлекает */
+.shake { animation-iteration-count: 2; }
+.dock:hover .shake, .dock summary:focus-visible .shake { animation-iteration-count: infinite; }
+@media (prefers-reduced-motion: reduce) { .btn { transition: none; } .shake { animation: none; } }

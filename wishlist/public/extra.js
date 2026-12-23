@@ -23,7 +23,7 @@ function modal(...kids) {
 function giftBlock(g) {
   if (g.code) {
     return h("div", { class: "gift-row" }, h("p", null, "Подарок от " + g.name), h("output", null, g.code),
-      h("button", { class: "btn primary", type: "button", onclick: () => navigator.clipboard.writeText(g.code) }, "Скопировать код"));
+      h("button", { class: "btn primary", type: "button", onclick: async (e) => { const b = e.target; try { await navigator.clipboard.writeText(g.code); b.textContent = "Скопировано"; } catch { b.textContent = "Выдели код вручную"; } } }, "Скопировать код"));
   }
   const timer = h("strong", { class: "count" }, leftText(g.opens_at));
   const tick = setInterval(() => {
@@ -55,8 +55,8 @@ function openHelp() {
 
 function openSend() {
   const to = h("select", null, extras.people.map((p) => h("option", { value: p.id }, p.username)));
-  const date = h("input", { type: "date", value: "2027-01-01" });
-  const code = h("input", { type: "text", autocomplete: "off", maxlength: "100" });
+  const date = h("input", { type: "date", name: "date", value: "2027-01-01" });
+  const code = h("input", { type: "text", name: "code", autocomplete: "off", spellcheck: "false", maxlength: "100", placeholder: "XXXXX-XXXXX-XXXXX…" });
   const msg = h("p", { class: "error", role: "status" });
   const field = (label, el) => h("label", { class: "field" }, label, el);
   const d = modal(h("h2", null, "Подарить код"), field("Другу", to), field("Открыть в 00:00 (UTC+5)", date), field("Код", code), msg,

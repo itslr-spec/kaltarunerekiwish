@@ -75,8 +75,10 @@ function openSend() {
 }
 
 function paintDecor() {
-  document.getElementById("decor")?.remove();
   const kind = extras.decor;
+  const current = document.getElementById("decor");
+  if (current?.className === kind) return; // уже нарисовано, анимацию не трогаем
+  current?.remove();
   if (!ICONS[kind]) return;
   const box = h("div", { id: "decor", class: kind, "aria-hidden": "true" });
   if (kind === "newyear") box.append(h("div", { class: "garland" }, Array.from({ length: 30 }, () => h("i", null))));

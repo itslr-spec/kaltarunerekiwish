@@ -6,11 +6,6 @@ const THEMES = [
   { id: "auto", name: "Как в системе" },
   { id: "light", name: "Светлая" },
   { id: "dark", name: "Тёмная" },
-  { id: "midnight", name: "Полуночная" },
-  { id: "ocean", name: "Океан" },
-  { id: "sunset", name: "Закат" },
-  { id: "sakura", name: "Сакура" },
-  { id: "forest", name: "Лес" },
 ];
 
 const state = { user: null };

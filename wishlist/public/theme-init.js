@@ -3,7 +3,7 @@
   try {
     var theme = localStorage.getItem("theme") || "auto";
     var accent = localStorage.getItem("accent");
-    var real = theme === "auto"
+    var real = theme !== "light" && theme !== "dark"
       ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
       : theme;
     document.documentElement.setAttribute("data-theme", real);

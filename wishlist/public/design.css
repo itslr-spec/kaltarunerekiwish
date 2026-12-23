@@ -71,3 +71,31 @@ dialog[open] { animation: pop 220ms var(--ease-out); }
 @keyframes pop { from { opacity: 0; transform: scale(.95); } }
 @media (max-width: 700px) { .topbar { position: static; } }
 @media (prefers-reduced-motion: reduce) { dialog[open], .dock[open] > div { animation: none; } }
+
+/* ---------- Палитра: тёмная и светлая ---------- */
+[data-theme="light"] {
+  --bg: #f7f9f9; --surface: #ffffff; --surface-2: #e8eeef; --border: #d5dfe1;
+  --text: #101a1f; --muted: #52656e; --accent: #007366; --accent-ink: #ffffff; --danger: #b4233c;
+}
+[data-theme="dark"] { color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+
+/* ---------- Остальные вкладки ---------- */
+.page > div > h1 { padding-bottom: 1.25rem; border-bottom: 1px solid var(--border); margin-bottom: 1.75rem; }
+.toolbar, .actions, .row { gap: .5rem; flex-wrap: wrap; }
+.lists, .wishes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr)); gap: 1rem; }
+.list-card, .wish, .tag-card, .timer-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); min-width: 0; transition: border-color 160ms ease; }
+@media (hover: hover) { .list-card:hover, .wish:hover, .tag-card:hover { border-color: var(--accent); } }
+.wish-title { font-size: 1.1rem; font-weight: 700; overflow-wrap: anywhere; }
+.wish-price, .game-price, .countdown { font-variant-numeric: tabular-nums; }
+.wish-price { color: var(--accent); font-weight: 700; }
+.feed-item, .find-item, .gift { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none; padding: 1rem 0; }
+.badge { border-radius: 6px; background: var(--surface-2); color: var(--text); }
+.field { gap: .35rem; margin-bottom: 1rem; }
+input, select, textarea { background: var(--bg); color: var(--text); border: 1px solid var(--border); }
+.check input { min-height: 0; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
+th, td { padding: .75rem 1rem; text-align: left; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-weight: 600; }
+.swatch { border-radius: 12px; }
+.center > .card { background: var(--surface); padding: 2rem; }

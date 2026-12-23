@@ -13,31 +13,6 @@
   --text: #1f1d2b; --muted: #6a6682; --border: #dcd9ee;
   --accent: #5b4be0; --accent-ink: #ffffff; --danger: #c92a4b;
 }
-[data-theme="midnight"] {
-  --bg: #05060a; --surface: #0d0f17; --surface-2: #151826;
-  --text: #e6e9f2; --muted: #8b91a7; --border: #1d2133;
-  --accent: #5aa9ff; --accent-ink: #06101c; --danger: #ff6b81;
-}
-[data-theme="ocean"] {
-  --bg: #0b2530; --surface: #10323f; --surface-2: #163d4c;
-  --text: #e4f4f5; --muted: #8fb5bb; --border: #1f4a5a;
-  --accent: #3fe0c5; --accent-ink: #062722; --danger: #ff7d8a;
-}
-[data-theme="sunset"] {
-  --bg: #2a1218; --surface: #371a22; --surface-2: #45212b;
-  --text: #fbe9e4; --muted: #c9979a; --border: #5a2b36;
-  --accent: #ff6b8b; --accent-ink: #2a0a14; --danger: #ffb347;
-}
-[data-theme="sakura"] {
-  --bg: #fff1f4; --surface: #ffffff; --surface-2: #ffe2ea;
-  --text: #3a1f2a; --muted: #8e6575; --border: #f5cbd7;
-  --accent: #d6336c; --accent-ink: #ffffff; --danger: #b42318;
-}
-[data-theme="forest"] {
-  --bg: #101c14; --surface: #17271c; --surface-2: #1e3325;
-  --text: #e6f1e7; --muted: #93ae98; --border: #2a4431;
-  --accent: #a3e635; --accent-ink: #0d1a05; --danger: #ff7d7d;
-}
 
 /* ---------- База ---------- */
 

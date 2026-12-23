@@ -17,7 +17,7 @@ type Vars = { user: User | null; sessionHash: string | null };
 type AppEnv = { Bindings: Env; Variables: Vars };
 type Ctx = Context<AppEnv>;
 
-const THEMES = ["auto", "light", "dark", "midnight", "ocean", "sunset", "sakura", "forest"];
+const THEMES = ["auto", "light", "dark"];
 const SESSION_COOKIE = "sid";
 const SESSION_MS = 30 * 24 * 3600 * 1000;
 const DAY_MS = 24 * 3600 * 1000;
